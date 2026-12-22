@@ -741,6 +741,11 @@ impl Rooms {
         code::OK
     }
 
+    /// Ends the line to a player who left the game, and who may come back in. Only the host's game can.
+    pub fn let_go(&mut self, peer: u32, now: Now) {
+        self.put_out(peer, Why::Closed, "gone", now);
+    }
+
     /// Sends the game's datagram to a player, or to everyone with 0.
     pub fn send(&mut self, to: u32, data: &[u8]) -> i32 {
         if data.len() > PACKET {

@@ -28,6 +28,10 @@ const FOUND: u32 = 1 << 16;
 const WAITING: usize = 64;
 /// A game that sent its host nothing for this long is not in the room any more.
 const SILENT: Duration = Duration::from_secs(120);
+/// One the game is done with hears its last words: until it said nothing to them for this long.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+/// A game that talks to them for longer than this is not done with them.
+const TALKS_ON: Duration = Duration::from_secs(5);
 
 /// The game's table, as it gave it.
 struct Game(NetplayGame);
@@ -54,6 +58,27 @@ enum Tell {
     JoinServer(String),
 }
 
+/// The game is done with somebody: a player who left, or a room.
+struct Parting {
+    since: Instant,
+    /// When the game last sent them something.
+    spoke: Instant,
+    /// There is no way back: they were put out, or the room is closed.
+    for_good: bool,
+}
+
+impl Parting {
+    fn new(for_good: bool) -> Parting {
+        Parting { since: Instant::now(), spoke: Instant::now(), for_good }
+    }
+
+    /// Whether it is over. None: not yet.
+    fn over(&self) -> Option<bool> {
+        let quiet = self.spoke.elapsed() >= LAST_WORDS;
+        (quiet || self.since.elapsed() >= TALKS_ON).then_some(quiet || self.for_good)
+    }
+}
+
 /// Somebody else's room, which the game is in or on its way into.
 struct Inside {
     number: u32,
@@ -61,6 +86,7 @@ struct Inside {
     waiting: Vec<Vec<u8>>,
     /// When the game last sent something there.
     spoke: Instant,
+    parting: Option<Parting>,
 }
 
 #[derive(Default)]
@@ -74,8 +100,10 @@ struct State {
     rooms: HashMap<u32, String>,
     numbers: HashMap<String, u32>,
     inside: Option<Inside>,
-    /// The game's own room, as it last told of it.
+    /// The game's own room, as it last told of it; whether it was closed; and the players who left it.
     hosting: Option<Info>,
+    closing: Option<Parting>,
+    leaving: HashMap<u32, Parting>,
     /// What the player chose outside the game: the room, until the list came; the server.
     chosen: Option<String>,
     server: Option<String>,
@@ -241,13 +269,37 @@ impl Provider {
                 Told::Room(Event::Joined { .. } | Event::Left { .. } | Event::Pass { .. }) => {}
             }
         }
-        if s.inside.as_ref().is_some_and(|i| i.spoke.elapsed() > SILENT) {
-            self.leave_theirs(&mut s, &inf);
-        }
+        self.part(&mut s, &inf);
+
         let port = s.port;
         drop(s);
         self.tell(tell, port);
         self.flush(&inf);
+    }
+
+    /// Ends what the game is done with, once its last words are out.
+    fn part(&self, s: &mut State, inf: &Infinity) {
+        if let Some(i) = &mut s.inside {
+            let over = i.parting.as_ref().map(Parting::over);
+            if over == Some(Some(false)) {
+                i.parting = None;
+            }
+            if over == Some(Some(true)) || i.spoke.elapsed() > SILENT {
+                self.leave_theirs(s, inf);
+            }
+        }
+        if s.closing.as_ref().is_some_and(|p| p.over().is_some()) {
+            s.closing = None;
+            inf.with(|r, now| r.leave(now));
+        }
+        s.leaving.retain(|peer, p| {
+            match p.over() {
+                Some(true) if p.for_good => _ = inf.with(|r, now| r.kick(*peer, now)),
+                Some(true) => inf.with(|r, now| r.let_go(*peer, now)),
+                _ => {}
+            }
+            p.over().is_none()
+        });
     }
 
     /// The list came, or did not.
@@ -280,7 +332,9 @@ impl Provider {
                 }
             }
             Stage::None => {
-                tell.push(Tell::JoinFailed(i.number, why(error)));
+                if i.parting.is_none() {
+                    tell.push(Tell::JoinFailed(i.number, why(error)));
+                }
                 s.inside = None;
             }
             _ => {}
@@ -312,9 +366,14 @@ impl Provider {
         s.hosting = room;
         if s.hosting.is_some() {
             s.inside = None;
+            if s.closing.take().is_some() {
+                // Another room: nobody of the last one is in it.
+                inf.with(|r, now| r.leave(now));
+                s.leaving.clear();
+            }
             self.open_room(&mut s, &inf);
         } else if closed && s.inside.is_none() {
-            inf.with(|r, now| r.leave(now));
+            s.closing = Some(Parting::new(true));
         }
         drop(s);
         self.flush(&inf);
@@ -357,13 +416,26 @@ impl Provider {
         let mut s = self.lock();
         let Some(inf) = s.inf.clone() else { return };
         let Some(number) = stands_for(who.ip) else { return };
-        if s.inside.as_ref().is_some_and(|i| i.number == number) {
-            self.leave_theirs(&mut s, &inf);
-        } else if kicked {
-            inf.with(|r, now| r.kick(number, now));
+        if let Some(i) = s.inside.as_mut().filter(|i| i.number == number) {
+            i.parting = Some(Parting::new(false));
+        } else if inf.with(|r, _| r.peers()).iter().any(|p| p.peer == number) {
+            s.leaving.insert(number, Parting::new(kicked));
         }
-        drop(s);
-        self.flush(&inf);
+    }
+
+    /// Whether the game may let them in, and who they are.
+    fn admit(&self, from: NetplayAddress) -> Option<Option<(String, String)>> {
+        let known = self.who(from);
+        // Somebody on the local network comes in as they always could, and nobody vouches for them. An address of our
+        // making that is nobody's any more does not.
+        let Some(number) = stands_for(from.ip) else { return Some(None) };
+        let mut s = self.lock();
+        if s.leaving.get(&number).is_some_and(|p| p.for_good) {
+            return None;
+        }
+        // One who left, and comes back before that was over.
+        s.leaving.remove(&number);
+        known.map(Some)
     }
 
     /// What a datagram is, and who from as the game knows them.
@@ -386,6 +458,8 @@ impl Provider {
         let Some(number) = stands_for(to.ip) else { return false };
         let Some(inf) = self.infinity() else { return true };
         if number < FOUND {
+            let s = &mut *self.lock();
+            s.leaving.get_mut(&number).into_iter().chain(&mut s.closing).for_each(|p| p.spoke = Instant::now());
             inf.outbound(data, SocketAddrV4::new(to.ip.into(), to.port));
         } else {
             self.to_host(&mut self.lock(), &inf, number, data);
@@ -397,6 +471,7 @@ impl Provider {
     fn to_host(&self, s: &mut State, inf: &Infinity, number: u32, data: &[u8]) {
         if let Some(i) = s.inside.as_mut().filter(|i| i.number == number) {
             i.spoke = Instant::now();
+            i.parting.iter_mut().for_each(|p| p.spoke = Instant::now());
             if i.joined {
                 inf.with(|r, _| r.send(HOST, data));
             } else if i.waiting.len() < WAITING {
@@ -405,11 +480,11 @@ impl Provider {
             return;
         }
         let Some(id) = s.rooms.get(&number) else { return };
-        s.hosting = None;
+        (s.hosting, s.closing) = (None, None);
         match inf.with(|r, now| r.join(id, now)) {
             code::OK => {
                 let waiting = vec![data.to_vec()];
-                s.inside = Some(Inside { number, joined: false, waiting, spoke: Instant::now() });
+                s.inside = Some(Inside { number, joined: false, waiting, spoke: Instant::now(), parting: None });
             }
             e => {
                 s.inside = None;
@@ -549,14 +624,11 @@ unsafe extern "C" fn admit(user: *mut c_void, from: NetplayAddress, who: *mut Ne
     // SAFETY: as above, and the place is checked.
     unsafe {
         ours(user, 0, |p| {
-            let known = p.who(from);
-            // Somebody on the local network comes in as they always could, and nobody vouches for them. An address of
-            // our making that is nobody's any more does not.
-            let may = known.is_some() || stands_for(from.ip).is_none();
-            if let Some(out) = place(who).filter(|_| may) {
+            let Some(known) = p.admit(from) else { return 0 };
+            if let Some(out) = place(who) {
                 write_player(out, known);
             }
-            may.into()
+            1
         })
     }
 }

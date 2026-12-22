@@ -160,13 +160,14 @@ typedef struct NetplayProvider {
     /* NETPLAY_ROOMS */
     /* Answered with NetplayGame.rooms_found and the same request. 0: search the local network instead. */
     int (*search)(void *user, uint32_t request);
-    /* The room this computer hosts, each time something about it changes; NULL when it closed. */
+    /* The room this computer hosts, each time something about it changes; NULL when it closed. What the game tells the
+     * players right after that still goes out. */
     void (*hosting)(void *user, const NetplayRoom *room);
     /* May the one at from come into this computer's room? 1 and who they are, or 0. In a room of somebody else's, its
      * host's address tells who they are. */
     int (*admit)(void *user, NetplayAddress from, NetplayPlayer *who);
     /* The one at who left this computer's room, or was put out of it (kicked). In a room of somebody else's, who is its
-     * host: the player left the room. */
+     * host: the player left the room. What the game sends them right after that, a goodbye for one, still goes out. */
     void (*left)(void *user, NetplayAddress who, int kicked);
     /* A datagram came to the game's socket. Returns NETPLAY_PASS, NETPLAY_TAKEN or NETPLAY_REPLACED. */
     int (*inbound)(void *user, const uint8_t *data, uint32_t length, NetplayAddress *from, uint8_t *out,

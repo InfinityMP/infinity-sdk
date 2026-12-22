@@ -305,15 +305,54 @@ fn a_guest_comes_and_goes_and_is_put_out() {
     let first = meet(&ann, &bob, room.host);
     // The player leaves, and comes back the same way.
     unsafe { bob.net.left.unwrap()(bob.net.user, room.host, 0) };
-    ann.until("told", |g| g.inner.heard.lock().unwrap().log.iter().any(|l| l.contains("is not in the room any more")));
+    // What a game says as it goes is still heard, and is no way back in.
+    bob.send(b"bye", room.host);
+    assert_eq!(next(&ann, &bob), (b"bye".to_vec(), first));
+    let gone = |g: &Game| {
+        bob.frame();
+        g.inner.heard.lock().unwrap().log.iter().any(|l| l.contains("is not in the room any more"))
+    };
+    ann.until("told", gone);
     let again = meet(&ann, &bob, room.host);
     assert_ne!(first, again, "an address is nobody else's later");
     assert_eq!(ann.admit(first), None);
     assert!(bob.failed().is_empty(), "leaving is no failure");
     unsafe { ann.net.left.unwrap()(ann.net.user, again, 1) };
+    assert_eq!(ann.admit(again), None);
+    ann.send(b"you are out", again);
+    assert_eq!(next(&bob, &ann), (b"you are out".to_vec(), room.host));
     bob.until("put out", |g| {
         ann.frame();
         g.failed() == [(room.host, REFUSED)]
+    });
+}
+
+#[test]
+fn a_player_who_comes_straight_back_is_not_cut_off() {
+    let (ann, bob) = (Game::new(9), Game::new(10));
+    ann.host("Third room", 1, false);
+    let room = bob.find("Third room");
+    let at = meet(&ann, &bob, room.host);
+    // Both games are done with each other, and the player is back at once.
+    unsafe { bob.net.left.unwrap()(bob.net.user, room.host, 0) };
+    unsafe { ann.net.left.unwrap()(ann.net.user, at, 0) };
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(7) {
+        bob.send(b"let me in", room.host);
+        assert_eq!(next(&ann, &bob), (b"let me in".to_vec(), at));
+        assert!(ann.admit(at).is_some());
+        ann.send(b"welcome", at);
+        assert_eq!(next(&bob, &ann), (b"welcome".to_vec(), room.host));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(bob.failed().is_empty());
+    // The host's last words, as the room closes.
+    ann.close();
+    ann.send(b"closed", at);
+    assert_eq!(next(&bob, &ann), (b"closed".to_vec(), room.host));
+    bob.until("the room is gone", |g| {
+        ann.frame();
+        g.failed() == [(room.host, GONE)]
     });
 }
 
