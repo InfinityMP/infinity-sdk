@@ -80,8 +80,10 @@ fn the_key_is_made_once_and_never_shared_or_lost() {
     std::fs::write(&path, "not a key").unwrap();
     assert!(own_key(&path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"not a key", "what is there is never written over");
-    std::fs::write(&path, copy).unwrap();
-    assert_eq!(own_key(&path).unwrap().0.to_bytes(), key.to_bytes());
+    for kept in [copy, key.to_bytes().to_vec()] {
+        std::fs::write(&path, kept).unwrap();
+        assert_eq!(own_key(&path).unwrap().0.to_bytes(), key.to_bytes());
+    }
 }
 
 #[test]
@@ -203,6 +205,16 @@ fn one_who_may_no_longer_play_is_told_and_does_not_come_back() {
 }
 
 #[test]
+fn a_fault_of_the_network_puts_nobody_out() {
+    for (gone, asked) in [(1, 1), (2, 2), (2, 3), (6, 7), (16, 32)] {
+        assert!(believable(gone, asked), "{gone} of {asked}");
+    }
+    for (gone, asked) in [(3, 3), (7, 7), (5, 8), (17, 32)] {
+        assert!(!believable(gone, asked), "{gone} of {asked}");
+    }
+}
+
+#[test]
 fn a_full_server_asks_about_everybody() {
     let f = Folder::new("full");
     let (url, seen) = serve(Arc::new(|s| match s.line.as_str() {
@@ -236,25 +248,35 @@ fn the_server_is_listed_while_it_is_open() {
         _ => (200, json!({}), ""),
     }));
     let s = server(f.config(&url));
-    assert_eq!(s.announce("", "", 0, 8), code::ARGUMENT);
-    assert_eq!(s.announce("Test", "eu west", 0, 8), code::ARGUMENT);
+    let info = |name: &str, region: &str, players| Info {
+        name: name.into(),
+        region: region.into(),
+        players,
+        max: 64,
+        details: Meta::from([("rooms".into(), MetaValue::Int(2))]),
+    };
+    assert_eq!(s.announce(info("", "", 0)), code::ARGUMENT);
+    assert_eq!(s.announce(info("Test", "eu west", 0)), code::ARGUMENT);
+    let long = (0..8).map(|n| (format!("name{n}"), MetaValue::Str("x".repeat(48)))).collect();
+    assert_eq!(s.announce(Info { details: long, ..info("Test", "", 0) }), code::ARGUMENT, "no game could read it");
     let told = |what: &str| -> Vec<Seen> {
         let line = format!("POST /v2/examplegame/{what}");
         seen.lock().unwrap().iter().filter(|x| x.line == line).cloned().collect()
     };
-    assert_eq!(s.announce(" Example\nserver ", "eu-west", 3, 64), code::OK);
+    assert_eq!(s.announce(info(" Example\nserver ", "eu-west", 3)), code::OK);
     until("the listing", || told("announce").len() >= 3);
     let last = told("announce").pop().unwrap();
     let a: Announce = serde_json::from_slice(&last.body).unwrap();
     assert_eq!((a.name.as_str(), a.region.as_str(), a.players, a.capacity), ("Exampleserver", "eu-west", 3, 64));
     assert_eq!((a.endpoint.as_deref(), a.identity), (Some(AT), None), "this computer's network has no public address");
+    assert_eq!(a.meta, info("", "", 0).details);
     let signed = |x: &Seen, what: &str, key: &str| {
         let head = x.head.lines().find(|h| h.to_ascii_lowercase().starts_with("beholder-signature:"));
         let signature = head.unwrap().split_once(':').unwrap().1.trim();
         assert_eq!(beholder_proto::verify(key, signature, what, "examplegame", "", &x.body), Ok(()));
     };
     signed(&last, "announce", &a.public_key);
-    assert_eq!(s.announce("Example server", "eu-west", 70, 64), code::OK);
+    assert_eq!(s.announce(info("Example server", "eu-west", 70)), code::OK);
     let players = |x: &Seen| ask(x)["players"].as_u64();
     until("the change", || told("announce").iter().any(|x| players(x) == Some(64)));
     assert!(told("withdraw").is_empty());

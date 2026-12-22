@@ -201,7 +201,7 @@ typedef struct InfinityListing {
     char region[20];
     char version[36];
     char address[256];              /* a server's */
-    uint8_t data[200];              /* a room's own description, as its host gave it */
+    uint8_t data[200];              /* a room's own description, as its host gave it; a server's details, as JSON */
     uint32_t data_size;
 } InfinityListing;
 

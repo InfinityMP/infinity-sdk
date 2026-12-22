@@ -7,11 +7,15 @@
 //! server that starts while the network is down lets players in too.
 
 use crate::http::{Http, Method, QUICK};
+use crate::listing::DATA;
 use crate::token::{Bad, Keyring, Player};
-use crate::{Log, canonical, clean, code};
+use crate::{Log, base, canonical, clean, code};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use beholder_proto::{Announce, Withdraw, default_version_ok, public_key_b64, region_ok, sign, valid_endpoint};
+use beholder_proto::{
+    Announce, Withdraw, default_version_ok, meta_ok, public_key_b64, region_ok, sign, valid_endpoint,
+};
+pub use beholder_proto::{Meta, MetaValue};
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -53,12 +57,14 @@ pub struct Config {
 }
 
 /// What the list says of the server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Shown {
-    name: String,
-    region: String,
-    players: u32,
-    max: u32,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    pub name: String,
+    pub region: String,
+    pub players: u32,
+    pub max: u32,
+    /// What else players and pages should know.
+    pub details: Meta,
 }
 
 struct Seated {
@@ -76,7 +82,7 @@ struct State {
     refused: HashMap<String, u64>,
     /// When the keys last came.
     keys: Option<Instant>,
-    shown: Option<Shown>,
+    shown: Option<Info>,
     /// The list does not say what [`State::shown`] says.
     changed: bool,
     stop: bool,
@@ -118,17 +124,24 @@ fn own_key(path: &Path) -> Result<(SigningKey, File), String> {
     let mut file = open.open(path).map_err(|e| if e.raw_os_error() == Some(SHARED) { taken() } else { wrong(e) })?;
     #[cfg(unix)]
     file.try_lock().map_err(|_| taken())?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).map_err(wrong)?;
-    if text.trim().is_empty() {
+    let mut kept = Vec::new();
+    file.read_to_end(&mut kept).map_err(wrong)?;
+    if kept.trim_ascii().is_empty() {
         let key = SigningKey::from_bytes(&crate::line::random());
         file.rewind().and_then(|()| writeln!(file, "{}", B64.encode(key.to_bytes()))).map_err(wrong)?;
         return Ok((key, file));
     }
     // Never written over: it may be the one the network knows as official.
-    let seed = B64.decode(text.trim()).ok().and_then(|b| <[u8; 32]>::try_from(b).ok());
+    // Servers from before the SDK kept the bare 32 bytes.
+    let bare = <[u8; 32]>::try_from(kept.as_slice()).ok();
+    let seed = bare.or_else(|| B64.decode(kept.trim_ascii()).ok()?.try_into().ok());
     let seed = seed.ok_or_else(|| format!("{}: this is not a server's key", path.display()))?;
     Ok((SigningKey::from_bytes(&seed), file))
+}
+
+/// So many gone at once, or everybody, is a fault of the network and not a wave of bans.
+fn believable(gone: usize, asked: usize) -> bool {
+    asked < 3 || gone < asked && (asked < 8 || gone * 2 <= asked)
 }
 
 fn beside(key_file: &Path, more: &str) -> PathBuf {
@@ -159,7 +172,7 @@ impl Shared {
     }
 
     fn fetch_keys(&self, http: &Http) -> Result<(), String> {
-        let url = format!("{}/identity/v1/keys", canonical(&self.config.identity));
+        let url = format!("{}/identity/v1/keys", base(&self.config.identity));
         let r = http.send(Method::Get, &url, &[], None, QUICK)?;
         if !r.ok() || !self.ring().fill(&r.body) {
             return Err(r.code());
@@ -175,7 +188,7 @@ impl Shared {
         // Those who waited longest first, so that a full server gets round to everybody.
         let mut all: Vec<_> = self.lock().seated.iter().map(|(id, s)| (s.asked, id.clone(), s.pass.clone())).collect();
         all.sort_unstable();
-        let url = format!("{}/identity/v1/seats/check", canonical(&self.config.identity));
+        let url = format!("{}/identity/v1/seats/check", base(&self.config.identity));
         for some in all.chunks(PASSES).take(QUESTIONS) {
             let passes: Vec<&str> = some.iter().map(|s| s.2.as_str()).collect();
             let body = json!({"aud": self.config.address, "tokens": passes}).to_string();
@@ -187,7 +200,11 @@ impl Shared {
             for (_, id, _) in some {
                 s.seated.get_mut(id).into_iter().for_each(|p| p.asked = Some(Instant::now()));
             }
-            for g in r.body["gone"].as_array().into_iter().flatten() {
+            let gone = r.body["gone"].as_array().map_or(&[][..], Vec::as_slice);
+            if !believable(gone.len(), some.len()) {
+                return Err(format!("{} of {} players are gone at once: nobody is put out", gone.len(), some.len()));
+            }
+            for g in gone {
                 let Some((_, id, pass)) = g["index"].as_u64().and_then(|n| some.get(n as usize)) else { continue };
                 // Not one who left, or came in anew, while we asked.
                 if s.seated.get(id).is_some_and(|p| p.pass == *pass)
@@ -213,7 +230,7 @@ impl Shared {
         if r.ok() { Ok(()) } else { Err(r.code()) }
     }
 
-    fn announce(&self, http: &Http, s: &Shown) -> Result<(), String> {
+    fn announce(&self, http: &Http, s: &Info) -> Result<(), String> {
         let c = &self.config;
         let a = Announce {
             public_key: public_key_b64(&self.key),
@@ -223,10 +240,10 @@ impl Shared {
             version: c.version.clone(),
             players: s.players.min(s.max),
             capacity: s.max,
-            meta: Default::default(),
+            meta: s.details.clone(),
             endpoint: Some(c.address.clone()),
             // The list takes only public addresses: a network on this computer has none.
-            identity: Some(canonical(&c.identity)).filter(|i| valid_endpoint(i)),
+            identity: Some(base(&c.identity)).filter(|i| valid_endpoint(i)),
             candidates: Vec::new(),
             nat: None,
         };
@@ -437,12 +454,18 @@ impl Server {
         self.shared.lock().gone.pop_front()
     }
 
-    pub fn announce(&self, name: &str, region: &str, players: u32, max: u32) -> i32 {
-        let name = clean(name, 48);
-        if name.is_empty() || !region_ok(region) || max == 0 || !valid_endpoint(&self.shared.config.address) {
+    pub fn announce(&self, info: Info) -> i32 {
+        let info = Info { name: clean(&info.name, 48), ..info };
+        let fits = serde_json::to_string(&info.details).is_ok_and(|t| t.len() <= DATA);
+        if info.name.is_empty()
+            || !region_ok(&info.region)
+            || info.max == 0
+            || !(meta_ok(&info.details) && fits)
+            || !valid_endpoint(&self.shared.config.address)
+        {
             return code::ARGUMENT;
         }
-        let shown = Some(Shown { name, region: region.into(), players, max });
+        let shown = Some(info);
         let mut s = self.shared.lock();
         if s.shown != shown {
             (s.shown, s.changed) = (shown, true);

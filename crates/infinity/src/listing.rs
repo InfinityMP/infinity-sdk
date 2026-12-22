@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! A game's list, as Beholder keeps it, and what a room says of itself there: the key of its door, whether it is
-//! hidden, and up to [`DATA`] bytes of the game's own.
+//! hidden, and up to [`DATA`] bytes of the game's own. A server's details are there as they are, for others to read too.
 //!
 //! A room's code is made from its key, so nobody hands codes out and none has to be looked up anywhere but in the list.
 
@@ -10,7 +10,7 @@ use beholder_proto::{Meta, MetaValue};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The most a game may say about its room.
+/// The most a game may say about its room, and a server's details as JSON.
 pub const DATA: usize = 200;
 /// Beholder's texts hold 48 characters each.
 const TEXT: usize = 48;
@@ -62,8 +62,17 @@ pub fn meta(key: &[u8; 32], hidden: bool, data: &[u8]) -> Option<Meta> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Room { key: [u8; 32], hidden: bool, data: Vec<u8> },
-    Server { address: String, official: bool },
+    Room {
+        key: [u8; 32],
+        hidden: bool,
+        data: Vec<u8>,
+    },
+    /// `details`: JSON, or empty.
+    Server {
+        address: String,
+        official: bool,
+        details: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +94,12 @@ fn read_meta(meta: &Value) -> Option<Kind> {
     (form == FORM && data.len() <= DATA).then(|| Kind::Room { key, hidden: flags & HIDDEN != 0, data: data.to_vec() })
 }
 
+/// A server's details as the game gets them. What does not fit there is not cut: it would be no JSON any more.
+fn details(meta: &Value) -> String {
+    let some = meta.as_object().is_some_and(|m| !m.is_empty());
+    some.then(|| meta.to_string()).filter(|t| t.len() <= DATA).unwrap_or_default()
+}
+
 /// Beholder's answer. What is not a room or server of this kind is left out.
 pub fn read(answer: &Value) -> Vec<Listing> {
     let one = |item: &Value| {
@@ -95,6 +110,7 @@ pub fn read(answer: &Value) -> Vec<Listing> {
             "server" => Kind::Server {
                 address: item["endpoint"].as_str().filter(|e| beholder_proto::valid_endpoint(e))?.into(),
                 official: item["official"].as_bool() == Some(true),
+                details: details(&item["meta"]),
             },
             _ => return None,
         };
@@ -151,11 +167,14 @@ mod tests {
 
     #[test]
     fn servers_are_read_too() {
-        let item = |endpoint: &str| json!({"id": "S", "name": "EU", "region": "eu", "version": "1", "players": 1, "capacity": 9, "endpoint": endpoint, "official": true});
-        let all =
-            read(&json!({"kind": "server", "items": [item("https://play.example.net:8000"), item("javascript:x")]}));
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].kind, Kind::Server { address: "https://play.example.net:8000".into(), official: true });
+        let item = |endpoint: &str, meta: Value| json!({"id": "S", "name": "EU", "region": "eu", "version": "1", "players": 1, "capacity": 9, "endpoint": endpoint, "official": true, "meta": meta});
+        let at = "https://play.example.net:8000";
+        let long = json!({"a": "x".repeat(DATA)});
+        let items =
+            [item(at, json!({"port": 9})), item("javascript:x", json!({})), item(at, json!({})), item(at, long)];
+        let all = read(&json!({"kind": "server", "items": items}));
+        let is = |details: &str| Kind::Server { address: at.into(), official: true, details: details.into() };
+        assert_eq!(all.iter().map(|l| l.kind.clone()).collect::<Vec<_>>(), [is("{\"port\":9}"), is(""), is("")]);
         assert!(read(&Value::Null).is_empty());
     }
 }

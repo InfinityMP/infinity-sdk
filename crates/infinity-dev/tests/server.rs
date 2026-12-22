@@ -5,7 +5,7 @@ use infinity::code;
 use infinity::listing::Kind;
 use infinity::rooms::Event;
 use infinity::run::{Infinity, Sign, Told};
-use infinity::server::{Config, Server};
+use infinity::server::{Config, Info, Meta, MetaValue, Server};
 use infinity::token::Got;
 use infinity_dev::{Lists, Network, Ports};
 use std::path::PathBuf;
@@ -116,11 +116,13 @@ fn a_server_is_found_in_the_list_while_it_is_open() {
                 .then(|| inf.with(|r, _| r.listings().into_iter().cloned().collect::<Vec<_>>()))
         })
     };
-    assert_eq!(s.announce("Bob's place", "eu-west", 3, 16), code::OK);
+    let details = Meta::from([("lobbyPort".into(), MetaValue::Int(39421))]);
+    let info = Info { name: "Bob's place".into(), region: "eu-west".into(), players: 3, max: 16, details };
+    assert_eq!(s.announce(info), code::OK);
     // The list is fetched at most every ten seconds, and the server may not have been in it the first time.
     let l = until_in(30, "the server in the list", || look(&bob).into_iter().next());
-    let Kind::Server { address, official } = &l.kind else { panic!("{l:?}") };
-    assert_eq!((address.as_str(), official), (AT, &false));
+    let Kind::Server { address, official, details } = &l.kind else { panic!("{l:?}") };
+    assert_eq!((address.as_str(), official, details.as_str()), (AT, &false, r#"{"lobbyPort":39421}"#));
     assert_eq!((l.name.as_str(), l.region.as_str(), l.players, l.max), ("Bob's place", "eu-west", 3, 16));
     drop(s);
     until_in(30, "an empty list", || look(&bob).is_empty().then_some(()));

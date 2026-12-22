@@ -21,10 +21,11 @@ pub mod token;
 
 use std::sync::Arc;
 
-/// Infinity's Identity service, and its other name.
-pub const IDENTITY: &str = "https://id.anarqz.dev";
-pub const IDENTITY_ALIAS: &str = "https://id.infinitymp.dev";
-pub const BEHOLDER: &str = beholder_client::DEFAULT_URL;
+/// Infinity's Identity service, and its list of rooms and servers.
+pub const IDENTITY: &str = "https://id.infinitymp.dev";
+pub const BEHOLDER: &str = "https://beholder.infinitymp.dev";
+/// The Identity service's first name: never asked, but accounts are kept under it and passes may still name it.
+const FIRST_IDENTITY: &str = "https://id.anarqz.dev";
 
 /// What a function did, as in `infinity.h`.
 pub mod code {
@@ -43,9 +44,14 @@ pub mod code {
 /// An Identity service's address as the account file and the passes are compared by: no trailing slash, no `#identity`
 /// tag, lower case, and Infinity's under its first name.
 pub fn canonical(address: &str) -> String {
+    let a = base(address);
+    if a == IDENTITY { FIRST_IDENTITY.to_string() } else { a }
+}
+
+/// An Identity service's address as it is asked.
+pub fn base(address: &str) -> String {
     let a = address.trim();
-    let a = a.strip_suffix("#identity").unwrap_or(a).trim_end_matches('/').to_ascii_lowercase();
-    if a == IDENTITY_ALIAS { IDENTITY.to_string() } else { a }
+    a.strip_suffix("#identity").unwrap_or(a).trim_end_matches('/').to_ascii_lowercase()
 }
 
 /// Text from the network as it may be shown: no control characters, no edge spaces, at most `max` characters.

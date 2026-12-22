@@ -2,7 +2,7 @@
 //! The C functions of `include/infinity_server.h`. What they promise is written there.
 
 use super::*;
-use crate::server::{Config, Server};
+use crate::server::{Config, Info, Meta, Server};
 use crate::token::Player;
 
 const OWN_ACCOUNTS: u32 = 1;
@@ -19,6 +19,17 @@ pub struct InfinityServerConfig {
     beholder: *const c_char,
     log: Option<LogFn>,
     user: *mut c_void,
+}
+
+#[repr(C)]
+pub struct InfinityServerInfo {
+    size: u32,
+    players: u32,
+    max_players: u32,
+    zero: u32,
+    name: *const c_char,
+    region: *const c_char,
+    details: *const c_char,
 }
 
 #[repr(C)]
@@ -146,17 +157,28 @@ pub unsafe extern "C" fn infinity_gone(server: *const Server, out: *mut Infinity
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn infinity_announce(
-    server: *const Server,
-    name: *const c_char,
-    region: *const c_char,
-    players: u32,
-    max_players: u32,
-) -> c_int {
-    // SAFETY: passed on.
+pub unsafe extern "C" fn infinity_announce(server: *const Server, info: *const InfinityServerInfo) -> c_int {
+    // SAFETY: passed on; the info is checked by its size.
     unsafe {
-        let (name, region) = (read(name).unwrap_or_default(), read(region).unwrap_or_default());
-        with(server, code::ARGUMENT, |s| s.announce(name, region, players, max_players))
+        if size_of_theirs(info).is_none() {
+            return code::ARGUMENT;
+        }
+        let i = &*info;
+        let details = match read(i.details).filter(|d| !d.is_empty()) {
+            None => Meta::new(),
+            Some(d) => match serde_json::from_str(d) {
+                Ok(d) => d,
+                Err(_) => return code::ARGUMENT,
+            },
+        };
+        let info = Info {
+            name: read(i.name).unwrap_or_default().into(),
+            region: read(i.region).unwrap_or_default().into(),
+            players: i.players,
+            max: i.max_players,
+            details,
+        };
+        with(server, code::ARGUMENT, |s| s.announce(info))
     }
 }
 
@@ -170,6 +192,7 @@ mod tests {
             "infinity_server.h"
             InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, log, user }
             InfinityPlayer { size, name, id, until, own, zero }
+            InfinityServerInfo { size, players, max_players, zero, name, region, details }
         };
         crate::ffi::tests::compiles("server", &(c + "_Static_assert(INFINITY_OWN_ACCOUNTS == 1, \"own accounts\");\n"));
     }
@@ -185,7 +208,7 @@ mod tests {
             assert_eq!(infinity_check(none, c"x".as_ptr(), std::ptr::null_mut()), code::ARGUMENT);
             assert_eq!(infinity_entered(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_gone(none, std::ptr::null_mut()), 0);
-            assert_eq!(infinity_announce(none, c"x".as_ptr(), std::ptr::null(), 0, 1), code::ARGUMENT);
+            assert_eq!(infinity_announce(none, std::ptr::null()), code::ARGUMENT);
         }
     }
 }

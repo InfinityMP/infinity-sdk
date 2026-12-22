@@ -400,8 +400,10 @@ pub unsafe extern "C" fn infinity_listings(inf: *const Infinity, out: *mut Infin
                             (o.kind, o.data_size) = (1, data.len() as u32);
                             o.data[..data.len()].copy_from_slice(data);
                         }
-                        Kind::Server { address, official } => {
+                        Kind::Server { address, official, details } => {
                             (o.kind, o.official, o.address) = (2, (*official).into(), text(address));
+                            o.data_size = details.len() as u32;
+                            o.data[..details.len()].copy_from_slice(details.as_bytes());
                         }
                     }
                     o

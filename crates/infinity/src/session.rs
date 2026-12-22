@@ -97,7 +97,7 @@ fn refused(r: &Reply) -> Trouble {
 impl Session {
     /// `folder`: where the shared account file is, when it is not in its usual place.
     pub fn new(log: Log, http: Http, identity: &str, folder: Option<std::path::PathBuf>) -> Session {
-        let base = crate::canonical(identity);
+        let base = crate::base(identity);
         let at = base.clone();
         let read: Box<dyn Fn() -> Lookup + Send + Sync> = match folder {
             Some(d) => Box::new(move || account::load_from(&d.join(account::FILE), &at)),

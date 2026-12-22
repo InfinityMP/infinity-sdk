@@ -127,7 +127,12 @@ int main(int argc, char **argv) {
             for (Player *p = players; p < players + PLAYERS; p++)
                 if (!strcmp(p->id, gone.id)) put_out(p, "you may no longer play here");
         /* Only a public address is taken into the list: on this computer alone, this does nothing. */
-        infinity_announce(net, "Example server", "eu-west", count, PLAYERS);
+        InfinityServerInfo info = {.size = sizeof info,
+                                   .players = count,
+                                   .max_players = PLAYERS,
+                                   .name = "Example server",
+                                   .region = "eu-west"};
+        infinity_announce(net, &info);
         nap();
     }
     infinity_server_close(net);

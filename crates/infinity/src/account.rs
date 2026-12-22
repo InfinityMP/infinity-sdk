@@ -256,14 +256,14 @@ pub fn write_test_store(dir: &Path, identity: &str, name: &str, pin: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{IDENTITY, IDENTITY_ALIAS};
+    use crate::{FIRST_IDENTITY, IDENTITY};
 
     #[test]
     fn the_key_is_fnv1a_of_the_address() {
         // FNV-1a 64 of the empty text is the offset itself; of "a", the published test vector.
         assert_eq!(store_key(""), "cbf29ce484222325");
         assert_eq!(store_key("a"), "af63dc4c8601ec8c");
-        assert_eq!(store_key(IDENTITY), store_key(IDENTITY_ALIAS));
+        assert_eq!(store_key(IDENTITY), store_key(FIRST_IDENTITY));
         assert_ne!(store_key(IDENTITY), store_key("http://127.0.0.1:7999"));
     }
 
@@ -272,7 +272,7 @@ mod tests {
         let k = store_key(IDENTITY);
         let other = "acct.0000000000000000.name=Bob\r\n";
         let t = format!("\u{feff}v=1\r\n# note\r\nrev=4\r\nacct.{k}.name=Ann_1\r\nacct.{k}.pin=123456\r\n{other}");
-        let Lookup::SignedIn(a) = parse(&t, IDENTITY_ALIAS) else { panic!() };
+        let Lookup::SignedIn(a) = parse(&t, FIRST_IDENTITY) else { panic!() };
         assert_eq!((a.name.as_str(), a.secret.expose()), ("Ann_1", "123456"));
         assert_eq!(format!("{a:?}"), "Account { name: \"Ann_1\", secret: Secret(..) }", "the secret is never printed");
         assert_eq!(parse(&t, "https://other.example"), Lookup::SignedOut);

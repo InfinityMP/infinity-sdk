@@ -55,14 +55,25 @@ INFINITY_API int infinity_check(InfinityServer *server, const char *pass, Infini
 INFINITY_API int infinity_entered(InfinityServer *server, const char *pass);
 INFINITY_API int infinity_left(InfinityServer *server, const char *id);
 /* The next player who may no longer play (banned, or the account is gone): 1, or 0 when there is none. Put them out: they
- * need no infinity_left, and the passes they have are refused from now on. */
+ * need no infinity_left, and the passes they have are refused from now on. When the network says that of everybody at
+ * once, it is not believed. */
 INFINITY_API int infinity_gone(InfinityServer *server, InfinityPlayer *out);
 
 /* Lists the server, or changes what the list says: call it as often as you like. Renewed by itself until
- * infinity_server_close. INFINITY_E_ARGUMENT: no name, a region that is not letters, digits and dashes, or an address
- * that is not public, which the list does not take. */
-INFINITY_API int infinity_announce(InfinityServer *server, const char *name, const char *region, uint32_t players,
-                                   uint32_t max_players);
+ * infinity_server_close. INFINITY_E_ARGUMENT: no name, a region that is not letters, digits and dashes, details that
+ * are not as below, or an address that is not public, which the list does not take. */
+typedef struct InfinityServerInfo {
+    uint32_t size;
+    uint32_t players;
+    uint32_t max_players;
+    uint32_t zero;
+    const char *name;
+    const char *region;             /* "eu-west", or NULL */
+    const char *details;            /* NULL, or what else players and pages should know: a JSON object of at most 8 names,
+                                       each with a number, true, false or a short text, and 200 bytes in all:
+                                       {"map":"harbour","rooms":3}. Your game reads it in InfinityListing.data */
+} InfinityServerInfo;
+INFINITY_API int infinity_announce(InfinityServer *server, const InfinityServerInfo *info);
 
 /* The result of a match, for a leaderboard that takes this server's word. match: another text for each match, so that a
  * result sent twice counts once. Players with an account of the server's own are left out. */
