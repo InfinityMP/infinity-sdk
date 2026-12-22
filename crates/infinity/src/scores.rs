@@ -90,7 +90,7 @@ pub fn board_ok(board: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
     All,
-    /// The player and their friends, with their places among each other.
+    /// The player and their friends, with their places on the whole board.
     Friends,
     AroundMe,
 }

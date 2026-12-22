@@ -108,7 +108,7 @@ fn a_match_counts_when_its_players_agree() {
     let near = get("Ann", &format!("{url}/kills?around=me&count=1"));
     assert_eq!((&near["rows"][0]["id"], &near["rows"][0]["place"]), (&json!("id-ann"), &json!(2)));
     let (_, some) = ask("Ann", Method::Post, &format!("{url}/kills/among"), Some(json!({"ids": ["id-ann", "id-cid"]})));
-    assert_eq!((&some["total"], &some["rows"][0]["place"]), (&json!(1), &json!(1)));
+    assert_eq!((&some["total"], &some["rows"][0]["place"]), (&json!(1), &json!(2)), "her place on the whole board");
     assert_eq!(ask("Ann", Method::Get, &format!("{url}/kills:week"), None).0, 404, "it is not kept by the week");
     assert_eq!(get("Ann", &url)["boards"][0]["title"], "Kills");
 }

@@ -65,6 +65,7 @@ enum Tell {
     JoinServer(String),
     /// None: they could not be had.
     Scores(u32, Option<(Vec<scores::Row>, u32)>),
+    Counted(String, bool),
 }
 
 /// The game wants rows of a leaderboard. They are asked for one after the other.
@@ -274,6 +275,10 @@ impl Provider {
                         let at = c(&at);
                         g.join_server.iter().for_each(|f| f(g.ctx, at.as_ptr()));
                     }
+                    Tell::Counted(board, counts) => {
+                        let board = c(&board);
+                        g.counted.iter().for_each(|f| f(g.ctx, board.as_ptr(), counts.into()));
+                    }
                     Tell::Scores(request, None) => {
                         g.scores_found.iter().for_each(|f| f(g.ctx, request, std::ptr::null(), 0, 0));
                     }
@@ -352,6 +357,7 @@ impl Provider {
                     if error != code::OK {
                         self.log.line(&format!("the result does not count on the leaderboard {board}: {text}"));
                     }
+                    tell.push(Tell::Counted(board, error == code::OK));
                 }
                 // The game sees who comes and goes in its own protocol, and asks for a pass again.
                 Told::Room(Event::Joined { .. } | Event::Left { .. } | Event::Pass { .. }) | Told::Social(_) => {}
@@ -397,6 +403,7 @@ impl Provider {
             _ => "the game reported something Infinity cannot carry",
         };
         self.log.line(&format!("the result does not go to the leaderboard {board}: {why}"));
+        self.lock().later.push(Tell::Counted(board.into(), false));
     }
 
     /// The next step of a sign-in the game asked for.

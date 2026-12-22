@@ -222,8 +222,8 @@ impl Store {
         self.rows(at, before.saturating_sub(count / 2).min(last), count).map(Some)
     }
 
-    /// The rows of these accounts, with their places among each other.
-    pub fn among(&self, at: At, ids: &[String]) -> Result<Vec<Row>> {
+    /// `count` of the rows of these accounts, with their places on the whole board, and how many of them have one.
+    pub fn among(&self, at: At, ids: &[String], skip: u32, count: u32) -> Result<(Vec<Row>, u32)> {
         let mut ids: Vec<&String> = ids.iter().collect();
         ids.sort_unstable();
         ids.dedup();
@@ -232,7 +232,13 @@ impl Store {
             rows.extend(self.one(at, id)?);
         }
         rows.sort_by(|(a, x), (b, y)| (a, x.at, &x.id).cmp(&(b, y.at, &y.id)));
-        Ok(Store::placed(rows, 0, 0))
+        let total = rows.len() as u32;
+        let place = |(sorted, mut r): (i64, Row)| {
+            r.place = self.better_than(at, sorted)? + 1;
+            Ok(r)
+        };
+        let shown = rows.into_iter().skip(skip as usize).take(count as usize);
+        Ok((shown.map(place).collect::<Result<_>>()?, total))
     }
 
     /// Everything kept of a player.
@@ -350,7 +356,14 @@ mod tests {
         assert_eq!(near("p19"), Some(vec![16, 17, 18, 19, 20]));
         assert_eq!(near("nobody"), None);
         let friends = ["p07", "nobody", "p03", "p03"].map(String::from);
-        assert_eq!(short(&s.among(at("ever"), &friends).unwrap()), [(1, "P03", 97), (2, "P07", 93)]);
+        let (rows, total) = s.among(at("ever"), &friends, 0, 10).unwrap();
+        assert_eq!(
+            (short(&rows), total),
+            (vec![(4, "P03", 97), (8, "P07", 93)], 2),
+            "the places are the whole board's"
+        );
+        let (rows, total) = s.among(at("ever"), &friends, 1, 10).unwrap();
+        assert_eq!((short(&rows), total), (vec![(8, "P07", 93)], 2));
     }
 
     #[test]

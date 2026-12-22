@@ -95,7 +95,11 @@ typedef struct NetplayScore {
     uint32_t me;               /* 1: the player on this computer */
 } NetplayScore;
 
-enum { NETPLAY_SCORES_ALL = 0, NETPLAY_SCORES_FRIENDS = 1, NETPLAY_SCORES_AROUND_ME = 2 };
+enum {                     /* which rows of a leaderboard. The places are always those on the whole board */
+    NETPLAY_SCORES_ALL = 0,
+    NETPLAY_SCORES_FRIENDS = 1,   /* the player and their friends */
+    NETPLAY_SCORES_AROUND_ME = 2  /* the player in the middle: first is not looked at */
+};
 
 /* What the game offers. It stays valid until the provider's stop returned. */
 typedef struct NetplayGame {
@@ -126,8 +130,11 @@ typedef struct NetplayGame {
     /* The player chose this server outside the game: play there. */
     void (*join_server)(void *ctx, const char *address);
 
-    /* The answer to scores: these rows, of total players on the board. rows NULL: they could not be had. */
+    /* The answer to scores: these rows, of total there are (players on the board, or friends on it). rows NULL: they could not be had. */
     void (*scores_found)(void *ctx, uint32_t request, const NetplayScore *rows, uint32_t count, uint32_t total);
+    /* What became of the player's line in a result the game reported for this board: counts 1, or 0 when it does not,
+     * since the other players' games said something else. It can take a minute or two. */
+    void (*counted)(void *ctx, const char *board, int counts);
 } NetplayGame;
 
 enum {                     /* what NetplayProvider.inbound did with a datagram */

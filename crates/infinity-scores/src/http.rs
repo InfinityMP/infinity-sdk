@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `GET /v1/<game>` | the game's boards |
 //! | `GET /v1/<game>/<board>?first=1&count=10` | rows from this one on; with `around=me`, those around the player |
-//! | `POST /v1/<game>/<board>/among` `{"ids"}` | the rows of these accounts, and their places among each other |
+//! | `POST /v1/<game>/<board>/among` `{"ids"}` | the same of the rows of these accounts |
 //! | `POST /v1/<game>/<board>/results` `{"match","lines"}` | how a match ended, from a player |
 //! | `GET /v1/<game>/<board>/results/<match>` | what became of it |
 //! | `POST /v1/<game>/<board>/server-results` | the same from a server, signed |
@@ -394,8 +394,8 @@ async fn among(
         return Err(No::bad("TOO_MANY"));
     }
     let id = b.id.clone();
-    let all = s.stored(move |s| s.among(At { game: &game, board: &id, period: &period }, &a.ids)).await?;
-    let (skip, count) = (q.first.max(1) as usize - 1, if q.count == 0 { 10 } else { q.count.min(MOST_ROWS) });
-    let some = all.get(skip..).unwrap_or_default();
-    Ok(shown(&some[..some.len().min(count as usize)], all.len() as u32))
+    let (skip, count) = (q.first.max(1) - 1, if q.count == 0 { 10 } else { q.count.min(MOST_ROWS) });
+    let some = move |s: &mut Store| s.among(At { game: &game, board: &id, period: &period }, &a.ids, skip, count);
+    let (rows, total) = s.stored(some).await?;
+    Ok(shown(&rows, total))
 }

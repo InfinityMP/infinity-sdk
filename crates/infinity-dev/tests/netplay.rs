@@ -65,6 +65,7 @@ struct Heard {
     server: Option<String>,
     /// The request, the rows (None: they could not be had) and how many players the board has.
     scores: Vec<(u32, Option<Vec<Score>>, u32)>,
+    counted: Vec<(String, bool)>,
 }
 
 /// Place, name, score, another number, whether it is the player here.
@@ -127,6 +128,9 @@ unsafe extern "C" fn scores_found(ctx: *mut c_void, request: u32, rows: *const N
     let all = (!rows.is_null()).then(|| unsafe { std::slice::from_raw_parts(rows, count as usize) });
     unsafe { inner(ctx) }.heard.lock().unwrap().scores.push((request, all.map(|a| a.iter().map(one).collect()), total));
 }
+unsafe extern "C" fn counted(ctx: *mut c_void, board: *const c_char, counts: c_int) {
+    unsafe { inner(ctx).heard.lock().unwrap().counted.push((text(board), counts == 1)) }
+}
 unsafe extern "C" fn send(ctx: *mut c_void, data: *const u8, length: u32, to: NetplayAddress) -> c_int {
     let data = unsafe { std::slice::from_raw_parts(data, length as usize) };
     unsafe { inner(ctx) }.socket.send_to(data, SocketAddrV4::new(to.ip.into(), to.port)).is_ok().into()
@@ -168,6 +172,7 @@ impl Game {
             send: Some(send),
             join_server: Some(join_server),
             scores_found: Some(scores_found),
+            counted: Some(counted),
         };
         let net = infinity_netplay::provider(table, settings, |url| PAGES.lock().unwrap().push(url.into())).unwrap();
         Game { inner, net }
@@ -367,29 +372,19 @@ fn a_match_is_on_the_leaderboard() {
     let (_, bobs_id, _) = ann.admit(from).unwrap();
     ann.report(c"wins", Some(c"1"), &[("", "", true, 3), ("", &bobs_id, false, 5)]);
     bob.report(c"wins", Some(c"1"), &[("Gamer-7", "", false, 3), ("", "", true, 5)]);
-    let all = [(1, "Gamer-8".to_string(), 5, 1, true), (2, "Gamer-7".to_string(), 3, 1, false)];
-    let start = Instant::now();
-    for request in 1.. {
-        match bob.scores(request, c"wins") {
-            Some((Some(rows), 2)) => {
-                assert_eq!(rows, all);
-                break;
-            }
-            Some((Some(rows), 0)) => assert_eq!(rows, [], "nobody yet"),
-            other => panic!("{other:?}"),
-        }
-        assert!(start.elapsed() < Duration::from_secs(20), "{:#?}", bob.inner.heard.lock().unwrap());
-        std::thread::sleep(Duration::from_millis(500));
+    let counted =
+        |g: &Game, board: &str, counts| g.inner.heard.lock().unwrap().counted.contains(&(board.into(), counts));
+    for g in [&ann, &bob] {
+        g.until("it counts", |g| counted(g, "wins", true));
     }
+    let all = [(1, "Gamer-8".to_string(), 5, 1, true), (2, "Gamer-7".to_string(), 3, 1, false)];
+    assert_eq!(bob.scores(1, c"wins"), Some((Some(all.to_vec()), 2)));
     // Alone, with nothing said of who it is.
     ann.report(c"best", None, &[("", "", false, 12)]);
-    for request in 1.. {
-        if ann.scores(request, c"best").unwrap() == (Some(vec![(1, "Gamer-7".to_string(), 12, 1, true)]), 1) {
-            break;
-        }
-        assert!(start.elapsed() < Duration::from_secs(40), "{:#?}", ann.inner.heard.lock().unwrap());
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    ann.until("it counts", |g| counted(g, "best", true));
+    assert_eq!(ann.scores(2, c"best"), Some((Some(vec![(1, "Gamer-7".to_string(), 12, 1, true)]), 1)));
+    ann.report(c"ranked", None, &[("", "", false, 12)]);
+    ann.until("only a server may", |g| counted(g, "ranked", false));
     assert_eq!(ann.scores(900, c"nothing"), Some((None, 0)), "there is no such board");
     assert_eq!(ann.scores(901, c"Not a board"), None);
     ann.stop();

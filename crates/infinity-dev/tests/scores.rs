@@ -116,9 +116,9 @@ fn a_room_reports_and_one_who_lies_gains_nothing() {
         assert_eq!(rows(&mut bob, board, ALL, 10), (all.to_vec(), 3), "{board}");
     }
     assert_eq!(rows(&mut cid, "wins", AROUND_ME, 1), (vec![row(3, "Player-2", 3, 3, true)], 3));
-    // Among friends, the places are theirs.
+    // Friends keep their places on the whole board.
     let start = Instant::now();
-    let friends = (vec![row(1, "Player-0", 10, 1, false), row(2, "Player-2", 3, 3, true)], 2);
+    let friends = (vec![row(1, "Player-0", 10, 1, false), row(3, "Player-2", 3, 3, true)], 2);
     while rows(&mut cid, "wins", FRIENDS, 10) != friends {
         assert!(start.elapsed() < Duration::from_secs(25), "the friends' rows");
         // The service answers a player once a second, after the first sixty questions.

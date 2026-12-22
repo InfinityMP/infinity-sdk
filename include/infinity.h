@@ -348,11 +348,11 @@ typedef struct InfinityScore {
 enum { INFINITY_SCORES_ALL = 0, INFINITY_SCORES_FRIENDS = 1, INFINITY_SCORES_AROUND_ME = 2 };
 
 /* Asks for up to 100 rows of a board: INFINITY_EV_SCORES when they are there. first: from this row on (1 is the top).
- * INFINITY_SCORES_FRIENDS: this player and their friends, with their places among each other. INFINITY_SCORES_AROUND_ME:
+ * INFINITY_SCORES_FRIENDS: this player and their friends, with their places on the whole board. INFINITY_SCORES_AROUND_ME:
  * this player in the middle, and first is not looked at. A board that is kept for a month or a week too shows that by
  * "kills:month", "kills:last-month", "kills:week" or "kills:last-week". */
 INFINITY_API int infinity_scores_ask(Infinity *inf, const char *board, uint32_t which, uint32_t first, uint32_t count);
-/* The rows last asked for, and how many players the whole board has (total may be NULL). */
+/* The rows last asked for, and how many there are in all: players on the board, or friends on it (total may be NULL). */
 INFINITY_API int infinity_scores(Infinity *inf, InfinityScore *out, uint32_t cap, uint32_t *total);
 
 #ifdef __cplusplus
