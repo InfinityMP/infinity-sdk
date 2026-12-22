@@ -1,6 +1,7 @@
 /* A whole online game in one file: sign in, host or join by code, and tell each other things.
  *     room host            opens a room and prints its code
  *     room join <code>     joins it */
+#define _DEFAULT_SOURCE /* usleep, on Linux with -std=c11 */
 #include "infinity.h"
 
 #include <stdio.h>
