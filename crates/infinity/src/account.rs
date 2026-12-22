@@ -1,18 +1,29 @@
 // SPDX-License-Identifier: MIT
-//! The account this device is signed in with, read from the file every Infinity game and the Infinity Launcher share
-//! (`accounts.dat`). Read only: signing in and out is the Launcher's.
+//! The account this device is signed in with, in the file every Infinity game and the Infinity Launcher share
+//! (`accounts.dat`): signed in once, signed in everywhere.
 //!
 //! The file is `key=value` lines (`v=1` first). On Windows it is protected for this Windows user (DPAPI); elsewhere it
-//! is plain text only its owner may read, and a file others can read is not taken.
+//! is plain text only its owner may read, and a file others can read is not taken. It is written in one step, by one
+//! program at a time (`accounts.lock` beside it), and what this version does not know in it stays as it is.
 
-use crate::canonical;
+use crate::{base, canonical};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Another folder for the file (the Launcher reads the same variable, and a game it starts inherits it).
 pub const DIR_VAR: &str = "INFINITY_ACCOUNTS_DIR";
-pub(crate) const FILE: &str = "accounts.dat";
+pub const FILE: &str = "accounts.dat";
+const LOCK: &str = "accounts.lock";
 /// The most the file may hold.
 const MAX: u64 = 64 * 1024;
+/// The version of the file this one writes.
+const VERSION: u32 = 1;
+/// While another program has the file, or its lock.
+const TRY: Duration = Duration::from_millis(50);
+/// A lock this old was left behind.
+const STALE: Duration = Duration::from_secs(10);
 
 /// What signs the player in: a PIN or this device's key. Never shown, not even by `{:?}`.
 #[derive(Clone, PartialEq, Eq)]
@@ -67,23 +78,21 @@ fn path_from(var: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     Some(base.join("infinity").join(FILE))
 }
 
-/// The account for the Identity Provider at `identity`.
-pub fn load(identity: &str) -> Lookup {
-    path().map_or(Lookup::SignedOut, |p| load_from(&p, identity))
-}
-
-/// [`load`] from the file at `path`.
+/// The account for the Identity Provider at `identity`, in the file at `path`.
 pub fn load_from(path: &Path, identity: &str) -> Lookup {
-    // Another program replaces the file by a rename: one that cannot be read at this moment is tried once more.
-    let text = read(path).or_else(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        read(path)
-    });
-    match text {
+    match read_twice(path) {
         Ok(Some(t)) => parse(&t, identity),
         Ok(None) => Lookup::SignedOut,
         Err(why) => Lookup::Unreadable(why),
     }
+}
+
+/// Another program replaces the file by a rename: one that cannot be read at this moment is tried once more.
+fn read_twice(path: &Path) -> Result<Option<String>, String> {
+    read(path).or_else(|_| {
+        std::thread::sleep(TRY);
+        read(path)
+    })
 }
 
 /// The file's text; `None` when there is no file.
@@ -133,7 +142,6 @@ unsafe extern "system" {
         flags: u32,
         output: *mut Blob,
     ) -> i32;
-    #[cfg(any(test, feature = "dev"))]
     fn CryptProtectData(
         input: *const Blob,
         description: *const u16,
@@ -188,6 +196,21 @@ fn unprotect(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if ok == 0 { Err("the account file belongs to another Windows user".into()) } else { Ok(take(out)) }
 }
 
+#[cfg(not(windows))]
+fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(bytes.to_vec())
+}
+
+#[cfg(windows)]
+fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr::{null, null_mut};
+    let (input, entropy) = (blob(bytes), blob(ENTROPY));
+    let mut out = Blob { len: 0, data: null_mut() };
+    // SAFETY: as in `unprotect`.
+    let ok = unsafe { CryptProtectData(&input, null(), &entropy, null_mut(), null_mut(), NO_UI, &mut out) };
+    if ok == 0 { Err("Windows could not protect the account file".into()) } else { Ok(take(out)) }
+}
+
 /// The store's key for an Identity Provider: FNV-1a 64 of its address, as 16 hex digits.
 fn store_key(identity: &str) -> String {
     let h = canonical(identity)
@@ -208,49 +231,204 @@ fn secret_ok(s: &str) -> bool {
         || s.strip_prefix("d.").and_then(|r| r.split_once('.')).is_some_and(|(id, key)| hex(id, 8) && hex(key, 32))
 }
 
-fn parse(text: &str, identity: &str) -> Lookup {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines =
-        text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(|l| l.split_once('='));
-    if !matches!(lines.next(), Some(("v", v)) if v.parse::<u32>().is_ok_and(|v| v >= 1)) {
-        return Lookup::Unreadable("the account file is damaged".into());
+/// The file's lines in their order, those this version does not know too.
+struct Doc {
+    version: u32,
+    lines: Vec<(String, String)>,
+}
+
+impl Doc {
+    fn parse(text: &str) -> Option<Doc> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut lines = text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.split_once('='));
+        let version = lines.next()??;
+        let version = Some(version).filter(|v| v.0 == "v")?.1.trim().parse().ok().filter(|v| *v >= 1)?;
+        let own = |(k, v): (&str, &str)| (k.to_string(), v.to_string());
+        Some(Doc { version, lines: lines.map(|l| l.map(own)).collect::<Option<_>>()? })
     }
-    let prefix = format!("acct.{}.", store_key(identity));
-    let (mut name, mut secret) = (None, None);
-    for (k, v) in lines {
-        match k.strip_prefix(prefix.as_str()) {
-            Some("name") => name = Some(v),
-            Some("pin") => secret = Some(v),
-            _ => {}
+
+    fn get(&self, key: &str) -> &str {
+        self.lines.iter().find(|(k, _)| k == key).map_or("", |(_, v)| v)
+    }
+
+    /// An empty value: the line goes.
+    fn set(&mut self, key: &str, value: &str) {
+        match self.lines.iter().position(|(k, _)| k == key) {
+            Some(at) if value.is_empty() => _ = self.lines.remove(at),
+            Some(at) => self.lines[at].1 = value.into(),
+            None if value.is_empty() => {}
+            None => self.lines.push((key.into(), value.into())),
         }
     }
-    match (name.filter(|n| name_ok(n)), secret.filter(|s| secret_ok(s))) {
-        (Some(n), Some(s)) => Lookup::SignedIn(Account { name: n.into(), secret: Secret::new(s) }),
-        _ => Lookup::SignedOut,
+
+    fn text(&self) -> String {
+        let lines = self.lines.iter().map(|(k, v)| format!("{k}={v}\n"));
+        [format!("v={}\n", self.version)].into_iter().chain(lines).collect()
+    }
+
+    fn account(&self, k: &str) -> Option<Account> {
+        let (name, secret) = (self.get(&format!("acct.{k}.name")), self.get(&format!("acct.{k}.pin")));
+        (name_ok(name) && secret_ok(secret)).then(|| Account { name: name.into(), secret: Secret::new(secret) })
     }
 }
 
-/// Writes a made-up account file into `dir`, protected as the Launcher does: for tests, and for infinity-dev.
+fn parse(text: &str, identity: &str) -> Lookup {
+    match Doc::parse(text) {
+        Some(d) => d.account(&store_key(identity)).map_or(Lookup::SignedOut, Lookup::SignedIn),
+        None => Lookup::Unreadable("the account file is damaged".into()),
+    }
+}
+
+/// The right to write the file, for as long as it lives.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(path: PathBuf) -> Result<Lock, String> {
+        for _ in 0..40 {
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{}", std::process::id());
+                    return Ok(Lock(path));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                Err(_) => {}
+            }
+            let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+            if age.is_some_and(|a| a > STALE) {
+                let _ = std::fs::remove_file(&path);
+            } else {
+                std::thread::sleep(TRY);
+            }
+        }
+        Err("another program is writing the account file".into())
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Reads the file, lets `edit` change it (false: nothing to change), and writes it. One that cannot be read is never
+/// written over: it may hold the player's other accounts.
+fn change(path: &Path, edit: impl FnOnce(&mut Doc) -> bool) -> Result<(), String> {
+    let wrong = |e: std::io::Error| e.to_string();
+    let dir = path.parent().ok_or("no folder for the account file")?;
+    if !dir.is_dir() {
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.recursive(true).create(dir).map_err(wrong)?;
+    }
+    let _lock = Lock::take(dir.join(LOCK))?;
+    let mut doc = match read_twice(path)? {
+        Some(text) => Doc::parse(&text).ok_or("the account file is damaged")?,
+        None => Doc { version: VERSION, lines: Vec::new() },
+    };
+    if doc.version > VERSION {
+        return Err("a newer Infinity keeps the accounts on this computer: update this game".into());
+    }
+    if !edit(&mut doc) {
+        return Ok(());
+    }
+    // How another program sees that something changed.
+    doc.set("rev", &(doc.get("rev").parse().unwrap_or(0u64) + 1).to_string());
+    let text = doc.text();
+    if text.len() as u64 > MAX / 2 {
+        return Err("the account file is full".into());
+    }
+    let new = beside(path);
+    let _ = std::fs::remove_file(&new);
+    let mut open = File::options();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let mut f = open.open(&new).map_err(wrong)?;
+    f.write_all(&protect(text.as_bytes())?).and_then(|()| f.sync_all()).map_err(wrong)?;
+    drop(f);
+    // A reader may have it open for a moment.
+    let mut done = std::fs::rename(&new, path);
+    for _ in 0..4 {
+        if done.is_err() {
+            std::thread::sleep(TRY);
+            done = std::fs::rename(&new, path);
+        }
+    }
+    done.map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        e.to_string()
+    })
+}
+
+fn beside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
+}
+
+fn unix() -> String {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string()
+}
+
+/// Signs this account in, on this computer. `discord`: its secret is not one the player knows.
+pub fn put(path: &Path, identity: &str, a: &Account, discord: bool) -> Result<(), String> {
+    if !name_ok(&a.name) || !secret_ok(a.secret.expose()) {
+        return Err("that is no account".into());
+    }
+    let (k, now) = (store_key(identity), unix());
+    change(path, |d| {
+        let was = d.account(&k);
+        if was.as_ref() == Some(a) {
+            return false;
+        }
+        let mut set = |field: &str, value: &str| d.set(&format!("acct.{k}.{field}"), value);
+        set("origin", &base(identity));
+        set("identity", "1");
+        set("name", &a.name);
+        set("pin", a.secret.expose());
+        set("discord", if discord { "1" } else { "" });
+        set("updated", &now);
+        set("out", "");
+        set("out_name", "");
+        if was.is_none_or(|w| !w.name.eq_ignore_ascii_case(&a.name)) {
+            // Somebody else accepted the privacy policy.
+            set("consent", "");
+            set("privacy", "");
+        }
+        true
+    })
+}
+
+/// Signs `name` out, in every game on this computer. Not whoever else is signed in by now.
+pub fn remove(path: &Path, identity: &str, name: &str) -> Result<(), String> {
+    let (k, now) = (store_key(identity), unix());
+    change(path, |d| {
+        if !d.account(&k).is_some_and(|a| a.name.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+        for (field, value) in [
+            ("name", ""),
+            ("pin", ""),
+            ("consent", ""),
+            ("privacy", ""),
+            ("discord", ""),
+            ("updated", &now),
+            ("out", &now),
+            ("out_name", name),
+        ] {
+            d.set(&format!("acct.{k}.{field}"), value);
+        }
+        true
+    })
+}
+
+/// Writes a made-up account file into `dir`: for tests, and for infinity-dev.
 #[cfg(any(test, feature = "dev"))]
 pub fn write_test_store(dir: &Path, identity: &str, name: &str, pin: &str) {
-    let k = store_key(identity);
-    let text = format!("v=1\nrev=1\nacct.{k}.origin={identity}\nacct.{k}.name={name}\nacct.{k}.pin={pin}\n");
-    std::fs::create_dir_all(dir).unwrap();
-    #[cfg(windows)]
-    {
-        use std::ptr::{null, null_mut};
-        let (input, entropy) = (blob(text.as_bytes()), blob(ENTROPY));
-        let mut out = Blob { len: 0, data: null_mut() };
-        // SAFETY: as in `unprotect`.
-        assert_ne!(unsafe { CryptProtectData(&input, null(), &entropy, null_mut(), null_mut(), NO_UI, &mut out) }, 0);
-        std::fs::write(dir.join(FILE), take(out)).unwrap();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(dir.join(FILE), text).unwrap();
-        std::fs::set_permissions(dir.join(FILE), std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    let _ = std::fs::remove_file(dir.join(FILE));
+    let a = Account { name: name.into(), secret: Secret::new(pin) };
+    put(&dir.join(FILE), identity, &a, false).unwrap();
 }
 
 #[cfg(test)]
@@ -278,7 +456,9 @@ mod tests {
         assert_eq!(parse(&t, "https://other.example"), Lookup::SignedOut);
         assert_eq!(parse(&format!("v=2\nacct.{k}.name=Ann\n"), IDENTITY), Lookup::SignedOut, "signed out: no pin");
         assert_eq!(parse(&format!("v=1\nacct.{k}.name=A b\nacct.{k}.pin=123456\n"), IDENTITY), Lookup::SignedOut);
-        assert!(matches!(parse("name=x\n", IDENTITY), Lookup::Unreadable(_)));
+        for bad in ["name=x\n", "", "v=0\n", "v=1\nsomething\n"] {
+            assert!(matches!(parse(bad, IDENTITY), Lookup::Unreadable(_)), "{bad:?}");
+        }
     }
 
     #[test]
@@ -287,6 +467,75 @@ mod tests {
         for bad in ["", "12345", "12345a", "d.12.34", "x.00000000.00000000000000000000000000000000"] {
             assert!(!secret_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn signing_in_and_out_leaves_everything_else_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("more").join(FILE);
+        let on = |name: &str, secret: &str| Account { name: name.into(), secret: Secret::new(secret) };
+        let key = format!("d.{}.{}", "0a".repeat(4), "1b".repeat(16));
+        put(&path, "https://other.example", &on("Zed", "654321"), false).unwrap();
+        put(&path, IDENTITY, &on("Ann", "123456"), false).unwrap();
+        let k = store_key(IDENTITY);
+        change(&path, |d| {
+            d.set("later.version", "a = b");
+            d.set(&format!("acct.{k}.consent"), "1");
+            true
+        })
+        .unwrap();
+        // The same player with this computer's key: what they agreed to stays. Another player agreed to nothing.
+        let text = || read(&path).unwrap().unwrap();
+        put(&path, FIRST_IDENTITY, &on("ann", &key), true).unwrap();
+        assert!(text().contains(&format!("acct.{k}.consent=1\n")) && text().contains(&format!("acct.{k}.discord=1\n")));
+        put(&path, IDENTITY, &on("Bob", &key), true).unwrap();
+        assert!(!text().contains("consent") && text().contains("rev=5\n"), "{}", text());
+        put(&path, IDENTITY, &on("Bob", &key), true).unwrap();
+        assert!(text().contains("rev=5\n"), "nothing changed, nothing written");
+        assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Bob", &key)));
+        // Ann is not the one signed in any more.
+        remove(&path, IDENTITY, "Ann").unwrap();
+        assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Bob", &key)));
+        remove(&path, IDENTITY, "bob").unwrap();
+        assert_eq!(load_from(&path, IDENTITY), Lookup::SignedOut);
+        assert!(
+            !text().contains(&key) && text().contains("out_name=bob\n") && text().contains("later.version=a = b\n")
+        );
+        assert_eq!(load_from(&path, "https://other.example"), Lookup::SignedIn(on("Zed", "654321")));
+        // What cannot be read, or a newer version wrote, is never written over.
+        std::fs::write(&path, protect(b"v=2\nacct.new=1\n").unwrap()).unwrap();
+        assert!(put(&path, IDENTITY, &on("Ann", "123456"), false).unwrap_err().contains("newer"));
+        std::fs::write(&path, protect(b"rubbish").unwrap()).unwrap();
+        assert!(put(&path, IDENTITY, &on("Ann", "123456"), false).is_err());
+        assert_eq!(text(), "rubbish");
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn many_programs_write_it_at_once() {
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(FILE);
+        std::thread::scope(|s| {
+            for n in 0..6 {
+                let path = &path;
+                s.spawn(move || {
+                    let a = Account { name: format!("Ann-{n}"), secret: Secret::new("123456") };
+                    put(path, &format!("https://{n}.example"), &a, false).unwrap();
+                });
+            }
+        });
+        for n in 0..6 {
+            assert!(matches!(load_from(&path, &format!("https://{n}.example")), Lookup::SignedIn(_)), "{n}");
+        }
+        // A lock left behind by a program that ended is not waited for forever.
+        let left = dir.join(LOCK);
+        File::create(&left).unwrap().set_modified(SystemTime::now() - STALE * 2).unwrap();
+        remove(&path, "https://1.example", "Ann-1").unwrap();
+        assert!(!left.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

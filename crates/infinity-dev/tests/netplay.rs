@@ -2,7 +2,10 @@
 //! A game that has `netplay.h` and nothing else, on the network's real servers: it searches, connects and talks as on a
 //! local network, and never learns what carries it. It reaches the plugin as a C game does, through the table alone.
 
-use infinity::run::Settings;
+mod browser;
+
+use infinity::run::{Infinity, Settings};
+use infinity::social::State;
 use infinity_dev::{Lists, Network, Ports};
 use infinity_netplay::abi::*;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -38,6 +41,9 @@ fn folder(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// What the plugin opened in the browser.
+static PAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// A room as the game keeps it for its list.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,7 +156,7 @@ impl Game {
             join_server: Some(join_server),
             scores_found: None,
         };
-        let net = infinity_netplay::provider(table, settings).unwrap();
+        let net = infinity_netplay::provider(table, settings, |url| PAGES.lock().unwrap().push(url.into())).unwrap();
         Game { inner, net }
     }
 
@@ -472,6 +478,36 @@ fn with_nobody_signed_in_the_game_is_as_it_was() {
     g.send(b"info", from);
     let mut b = [0; 16];
     assert_eq!(lan.recv(&mut b).unwrap(), 4);
+}
+
+#[test]
+fn a_player_signs_in_from_the_game() {
+    let at = folder("ivy");
+    let _ = std::fs::remove_dir_all(&at);
+    let g = Game::with(Settings { accounts: Some(at.clone()), ..network(0).settings(GAME, "x", &at) });
+    g.until("known", |g| g.inner.heard.lock().unwrap().changed > 0);
+    let page = |name: &CStr| unsafe { g.net.open_page.unwrap()(g.net.user, name.as_ptr()) };
+    assert_eq!((g.player(), page(c"friends"), page(c"account")), (None, 0, 1));
+    g.until("the browser", |_| !PAGES.lock().unwrap().is_empty());
+    let url = PAGES.lock().unwrap()[0].clone();
+    browser::log_in(&url, "", "Ivy");
+    g.until("signed in", |g| g.player().is_some_and(|p| p.0 == "ivy" && !p.1.is_empty()));
+    assert_eq!((page(c"account"), PAGES.lock().unwrap().len()), (0, 1), "nothing more to show");
+    assert!(g.search(1), "and plays on Infinity");
+}
+
+#[test]
+fn friends_see_where_the_game_plays() {
+    let g = Game::new(10);
+    let n = network(10);
+    assert!(n.befriend("Gamer-10", "Gamer-11"));
+    let friend = Infinity::open(settings(11)).unwrap();
+    let on = |address: *const c_char| unsafe { g.net.playing_on.unwrap()(g.net.user, address) };
+    let joins = |wanted: bool| {
+        move |_: &Game| friend.friends().iter().any(|f| f.state == State::Playing && f.join().is_empty() != wanted)
+    };
+    on(c"https://play.example.net".as_ptr());
+    g.until("she can be followed", joins(true));
 }
 
 #[test]

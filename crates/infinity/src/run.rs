@@ -3,18 +3,22 @@
 //!
 //! - one thread has the socket and the time: it reads datagrams, sends what is to be sent, and moves [`Rooms`] on;
 //! - one asks Beholder: rooms listed and found, paths made;
-//! - one asks the Identity service: the sign-in, passes, its keys.
+//! - one asks the Identity service: the sign-in, passes, its keys;
+//! - one asks it about friends and invitations, so that a slow answer there holds nobody up at a room's door.
 
 use crate::http::{Http, Method, QUICK};
 use crate::rooms::{Came, Event, Now, Rooms, stand_in, stands_for};
 use crate::session::{Session, Trouble};
+use crate::signin::{SignIn, Step};
+use crate::social::{self, Act, Friend, Heard, Invite, Social, Work};
 use crate::token::{Player, SELF};
 use crate::{BEHOLDER, IDENTITY, Log, code};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use beholder_client::engine::{Done, IncomingJoin, Job, JoinAnswer, RelayPass, STUN_HOSTS};
 use ed25519_dalek::SigningKey;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
@@ -29,6 +33,8 @@ const TICK: Duration = Duration::from_millis(10);
 const IDLE: Duration = Duration::from_millis(50);
 /// How often the account on this computer is looked at.
 const ACCOUNT_EVERY: Duration = Duration::from_secs(3);
+/// How often it is seen that the player went somewhere else, for their friends.
+const FRIENDS_LOOK: Duration = Duration::from_secs(1);
 /// How long a goodbye may take when the game closes.
 const GOODBYE: Duration = Duration::from_secs(2);
 const BEHOLDER_WAIT: Duration = Duration::from_secs(8);
@@ -45,6 +51,8 @@ pub struct Settings {
     pub accounts: Option<PathBuf>,
     /// To try the relay on one network.
     pub force_relay: bool,
+    /// Somebody else shows the player's invitations: each comes only once.
+    pub leave_invitations: bool,
     /// What the player chose outside the game: a room's id or code, or a server's address.
     pub play: Option<String>,
     pub log: Log,
@@ -62,6 +70,7 @@ impl Settings {
             beholder: set("INFINITY_BEHOLDER").unwrap_or_else(|| BEHOLDER.into()),
             accounts: None,
             force_relay: set("INFINITY_FORCE_RELAY").as_deref() == Some("1"),
+            leave_invitations: false,
             play: set("INFINITY_PLAY"),
             log,
         }
@@ -72,6 +81,10 @@ impl Settings {
 pub enum Sign {
     #[default]
     Out,
+    /// The player is to open the page and compare the code.
+    Open,
+    /// A new player is to choose a name.
+    Choose,
     In,
     /// Signed in, but may not play: the message says why.
     Held,
@@ -81,15 +94,28 @@ pub enum Sign {
 pub struct Me {
     pub sign: Sign,
     pub online: bool,
+    /// The gamertag; with [`Sign::Choose`], one that is free.
     pub name: String,
     pub id: String,
+    pub avatar: String,
+    pub code: String,
+    pub url: String,
     pub message: String,
+}
+
+/// What the player wants of the sign-in.
+enum Wish {
+    Begin,
+    Name(String),
+    Cancel,
+    Out,
 }
 
 /// What the game is told: of its account, or of its room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Told {
     Account,
+    Social(Heard),
     Room(Event),
     /// The player chose this outside the game: a room's id or code, or a server's address.
     Play(String),
@@ -103,6 +129,8 @@ struct Core {
     account_changed: bool,
     /// Told once, when the player is signed in.
     play: Option<String>,
+    wishes: VecDeque<Wish>,
+    social: Social,
     socket: Option<Arc<UdpSocket>>,
     /// The game has a socket of its own.
     theirs: bool,
@@ -113,8 +141,11 @@ struct Shared {
     core: Mutex<Core>,
     /// The Identity thread has something to do.
     identity: Condvar,
+    /// The friends' thread has something to do.
+    friends: Condvar,
     /// The network thread may go on: it waits here when the socket is the game's.
     net: Condvar,
+    game: String,
     start: Instant,
 }
 
@@ -183,7 +214,7 @@ impl Infinity {
         let (key, lock) = room_key(&s.folder, &s.log);
         let mut rooms = Rooms::new(s.log.clone(), &s.game, &s.version, &s.identity, key);
         rooms.force_relay(s.force_relay);
-        let session = Session::new(s.log.clone(), Http::default(), &s.identity, s.accounts.clone());
+        let session = Arc::new(Session::new(s.log.clone(), Http::default(), &s.identity, s.accounts.clone()));
         // Many games take the player's name as they start: it is there at once, and the id once the service said it.
         let me = session.name().map_or_else(Me::default, |name| Me { sign: Sign::In, name, ..Me::default() });
         let core = Core {
@@ -191,7 +222,10 @@ impl Infinity {
             me,
             looked: false,
             account_changed: false,
-            play: s.play.clone(),
+            // A friend's whereabouts will do as well as a code.
+            play: s.play.map(|p| social::place_at(&p).unwrap_or(p)),
+            wishes: VecDeque::new(),
+            social: Social::new(&s.game).leaving_invites(s.leave_invitations),
             socket: None,
             theirs: false,
             stop: false,
@@ -199,13 +233,16 @@ impl Infinity {
         let shared = Arc::new(Shared {
             core: Mutex::new(core),
             identity: Condvar::new(),
+            friends: Condvar::new(),
             net: Condvar::new(),
+            game: s.game.clone(),
             start: Instant::now(),
         });
         let (jobs, todo) = channel();
         let beholder = s.beholder.trim_end_matches('/').to_string();
         let mut inf = Infinity { shared: shared.clone(), threads: Vec::new(), jobs: Some(jobs.clone()) };
-        let (a, b, c) = (shared.clone(), shared.clone(), shared);
+        let (a, b, c, d) = (shared.clone(), shared.clone(), shared.clone(), shared);
+        let theirs = session.clone();
         let spawn =
             |name: &str, run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(run);
         let all = [
@@ -219,6 +256,7 @@ impl Infinity {
                     ask_identity(&c, &session);
                 }),
             ),
+            spawn("infinity-friends", Box::new(move || ask_friends(&d, &theirs))),
         ];
         let mut ok = true;
         for t in all {
@@ -232,7 +270,112 @@ impl Infinity {
     }
 
     pub fn me(&self) -> Me {
-        self.shared.lock().me.clone()
+        let c = self.shared.lock();
+        Me { avatar: c.social.avatar.clone(), ..c.me.clone() }
+    }
+
+    fn wish(&self, w: Wish) {
+        self.shared.lock().wishes.push_back(w);
+        self.shared.identity.notify_all();
+    }
+
+    /// Starts a sign-in, unless the player is signed in.
+    pub fn sign_in(&self) -> i32 {
+        if self.shared.lock().me.sign == Sign::In {
+            return code::OK;
+        }
+        self.wish(Wish::Begin);
+        code::WAIT
+    }
+
+    /// The gamertag a new player chose.
+    pub fn sign_in_name(&self, name: &str) -> i32 {
+        if self.shared.lock().me.sign != Sign::Choose {
+            return code::GONE;
+        }
+        self.wish(Wish::Name(name.trim().into()));
+        code::WAIT
+    }
+
+    pub fn sign_in_cancel(&self) {
+        self.wish(Wish::Cancel);
+    }
+
+    /// Out of every Infinity game on this computer.
+    pub fn sign_out(&self) {
+        self.wish(Wish::Out);
+    }
+
+    fn social<R>(&self, what: impl FnOnce(&mut Social, &Rooms) -> R) -> R {
+        let c = &mut *self.shared.lock();
+        let r = what(&mut c.social, &c.rooms);
+        self.shared.friends.notify_all();
+        r
+    }
+
+    /// Something only a signed-in player can ask for.
+    fn ask(&self, what: impl FnOnce(&mut Social, &Rooms) -> i32) -> i32 {
+        if self.me().sign == Sign::In { self.social(what) } else { code::SIGNED_OUT }
+    }
+
+    /// What the game shows each frame: the friends' thread hears only of the first look.
+    fn look<R>(&self, what: impl FnOnce(&mut Social) -> R) -> R {
+        let mut c = self.shared.lock();
+        if c.social.look(Instant::now()) {
+            self.shared.friends.notify_all();
+        }
+        what(&mut c.social)
+    }
+
+    pub fn friends(&self) -> Vec<Friend> {
+        self.look(|s| s.friends())
+    }
+
+    pub fn friend_add(&self, name: &str) -> i32 {
+        self.ask(|s, _| s.add(name))
+    }
+
+    pub fn friend_remove(&self, name: &str) -> i32 {
+        self.ask(|s, _| s.remove(name))
+    }
+
+    pub fn invite(&self, name: &str) -> i32 {
+        self.ask(|s, r| s.invite(name, r.here().as_ref()))
+    }
+
+    pub fn invites(&self) -> Vec<Invite> {
+        self.look(|s| s.invites(Instant::now()))
+    }
+
+    pub fn invite_dismiss(&self, id: &str) -> i32 {
+        self.social(|s, _| s.dismiss(id))
+    }
+
+    /// The game is on this server now; None: it left.
+    pub fn playing_on(&self, address: Option<&str>) -> i32 {
+        self.social(|s, _| s.playing_on(address))
+    }
+
+    /// Goes where a listing, a friend or an invitation is, or to the room with this code. A server is told to the game
+    /// ([`Told::Play`]): it connects there itself.
+    pub fn join(&self, id_or_code: &str) -> i32 {
+        let place = match self.social(|s, _| s.place_of(id_or_code)) {
+            Some(Err(e)) => return e,
+            Some(Ok(place)) => place,
+            None => social::place_at(id_or_code).unwrap_or_else(|| id_or_code.into()),
+        };
+        let server = self.with(|r, _| r.server(&place)).or_else(|| Some(place.clone()).filter(|p| p.contains("://")));
+        match server {
+            Some(at) if self.me().sign == Sign::In => {
+                self.shared.lock().play = Some(at);
+                code::OK
+            }
+            Some(_) => code::SIGNED_OUT,
+            None => match self.need_socket() {
+                code::OK => self.with(|r, now| r.join(&place, now)),
+                e => e,
+            },
+        }
     }
 
     /// Whether the service said who [`Infinity::me`] is yet: it takes a moment after the start. The name on this
@@ -251,6 +394,11 @@ impl Infinity {
             && let Some(what) = c.play.take()
         {
             return Some(Told::Play(what));
+        }
+        match c.social.news() {
+            Some(Heard::Me) => return Some(Told::Account),
+            Some(h) => return Some(Told::Social(h)),
+            None => {}
         }
         c.rooms.next_event().map(Told::Room)
     }
@@ -331,6 +479,7 @@ impl Drop for Infinity {
             c.stop = true;
         }
         self.jobs = None;
+        self.shared.friends.notify_all();
         self.shared.identity.notify_all();
         self.shared.net.notify_all();
         for t in self.threads.drain(..) {
@@ -495,19 +644,39 @@ fn ask_identity(shared: &Shared, session: &Session) {
     // The sign-in the account's id is known for.
     let mut known: Option<(u64, Player)> = None;
     let mut look = Instant::now();
+    // The sign-in under way, and how the last one ended.
+    let mut flow: Option<SignIn> = None;
+    let mut ended = String::new();
     loop {
+        let wish = shared.lock().wishes.pop_front();
+        if wish.is_some() || flow.as_ref().is_some_and(|f| Instant::now() >= f.next) {
+            sign_in(session, wish, &mut flow, &mut ended);
+            look = Instant::now();
+        }
         if Instant::now() >= look {
             look = Instant::now() + ACCOUNT_EVERY;
-            let me = who(session, &mut known);
+            let mut me = who(session, &mut known);
+            if me.sign == Sign::In {
+                (flow, ended) = (None, String::new());
+            } else if let Some(f) = &flow {
+                me = shown(f);
+            } else if !ended.is_empty() {
+                me.message = ended.clone();
+            }
             let mut c = shared.lock();
             if me.online || me.sign != Sign::In {
                 let player = known.as_ref().filter(|_| me.sign == Sign::In).map(|(_, p)| p.clone());
                 c.rooms.signed_in(player, shared.now());
             }
+            if me.sign != Sign::In || (!me.id.is_empty() && !c.me.id.is_empty() && c.me.id != me.id) {
+                c.social.forget();
+            }
             if !c.looked || c.me != me {
                 (c.looked, c.me, c.account_changed) = (true, me, true);
             }
+            shared.friends.notify_all();
         }
+        let next = flow.as_ref().map_or(look, |f| look.min(f.next));
         let (places, keys) = {
             let mut c = shared.lock();
             if c.stop {
@@ -516,7 +685,9 @@ fn ask_identity(shared: &Shared, session: &Session) {
             let now = shared.now();
             let (places, keys) = (c.rooms.passes_due(now), c.rooms.keys_due(now));
             if places.is_empty() && !keys {
-                let _ = shared.identity.wait_timeout(c, look.saturating_duration_since(Instant::now()));
+                if c.wishes.is_empty() {
+                    let _ = shared.identity.wait_timeout(c, next.saturating_duration_since(Instant::now()));
+                }
                 continue;
             }
             (places, keys)
@@ -542,6 +713,123 @@ fn ask_identity(shared: &Shared, session: &Session) {
     session.end();
 }
 
+/// A step of the sign-in: what the player wants, or the next question.
+fn sign_in(session: &Session, wish: Option<Wish>, flow: &mut Option<SignIn>, ended: &mut String) {
+    let http = session.http();
+    let step = match (wish, flow.as_mut()) {
+        // One that is under way goes on: its code is on the screen.
+        (Some(Wish::Begin), Some(_)) => return,
+        (Some(Wish::Begin), None) => match SignIn::begin(http, session.identity()) {
+            Ok(f) => {
+                ended.clear();
+                *flow = Some(f);
+                return;
+            }
+            Err(why) => Step::Over(why),
+        },
+        (Some(Wish::Name(name)), Some(f)) => f.name(http, &name),
+        (Some(Wish::Name(_)), None) => return,
+        (Some(Wish::Cancel), _) => Step::Over(String::new()),
+        (Some(Wish::Out), _) => Step::Over(session.sign_out().err().unwrap_or_default()),
+        (None, Some(f)) => f.poll(http),
+        (None, None) => return,
+    };
+    let step = match step {
+        Step::Done(a) => Step::Over(session.keep(&a).err().unwrap_or_default()),
+        s => s,
+    };
+    if let Step::Over(why) = step {
+        (*flow, *ended) = (None, why);
+    }
+}
+
+/// The sign-in as the game shows it.
+fn shown(f: &SignIn) -> Me {
+    Me {
+        sign: if f.suggested.is_some() { Sign::Choose } else { Sign::Open },
+        name: f.suggested.clone().unwrap_or_default(),
+        code: f.code.clone(),
+        url: f.url.clone(),
+        message: f.message.clone(),
+        ..Me::default()
+    }
+}
+
+/// The friends' thread.
+fn ask_friends(shared: &Shared, session: &Session) {
+    loop {
+        // Not while the game waits for us: a sign-in may be on its way in there.
+        let online = {
+            let c = shared.lock();
+            if c.stop {
+                return;
+            }
+            c.me.sign == Sign::In && c.me.online
+        };
+        let number = if online { session.signed().map(|s| s.number).ok() } else { None };
+        let work = {
+            let mut c = shared.lock();
+            let here = c.rooms.here();
+            let work = number.map(|n| c.social.work(n, here.as_ref(), Instant::now()));
+            let wait = match work {
+                Some(Work::Wait(until)) => until.saturating_duration_since(Instant::now()).min(FRIENDS_LOOK),
+                None => FRIENDS_LOOK,
+                Some(_) => Duration::ZERO,
+            };
+            if !wait.is_zero() {
+                if !c.stop {
+                    let _ = shared.friends.wait_timeout(c, wait);
+                }
+                continue;
+            }
+            work
+        };
+        let (Some(work), Some(number)) = (work, number) else { continue };
+        let answer = do_work(session, &work, &shared.game);
+        let (mut c, now) = (shared.lock(), Instant::now());
+        // Somebody else may have signed in meanwhile: this is not for them.
+        if c.me.sign != Sign::In {
+            continue;
+        }
+        let s = &mut c.social;
+        match (&work, answer) {
+            (Work::Act(a), Ok(v)) => s.done(a, &v),
+            (Work::Tell(place), Ok(_)) => s.told(number, place.clone()),
+            (Work::List, Ok(v)) => s.list(&v, now),
+            (Work::Ids, Ok(v)) => s.accounts(&v),
+            (Work::Invites, Ok(v)) => s.invited(&v, now),
+            (Work::Wait(_), Ok(_)) => {}
+            (work, Err(t)) => {
+                // What it does not take, it does not take the next time either.
+                if let (Work::Tell(place), Trouble::Refused { .. }) = (work, &t) {
+                    s.told(number, place.clone());
+                }
+                s.failed(work, &t, now);
+            }
+        }
+    }
+}
+
+fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble> {
+    let (method, path, body) = match work {
+        Work::Act(Act::Add(name)) => (Method::Post, "/friends".into(), Some(json!({"name": name}))),
+        Work::Act(Act::Remove(name)) => (Method::Delete, format!("/friends/{name}"), None),
+        Work::Act(Act::Invite(name, at, called)) => {
+            let data = social::invitation(at, called);
+            (Method::Post, "/invites".into(), Some(json!({"to": [name], "data": data, "game": game})))
+        }
+        Work::Tell(w) => {
+            let body = json!({"game": game, "server": w.address, "joinable": w.joinable});
+            (Method::Put, "/presence/activity".into(), Some(body))
+        }
+        Work::List => (Method::Get, "/friends".into(), None),
+        Work::Ids => return session.friend_accounts(),
+        Work::Invites => (Method::Get, format!("/invites?game={game}"), None),
+        Work::Wait(_) => return Ok(Value::Null),
+    };
+    session.call(method, &path, body.as_ref(), QUICK)
+}
+
 /// Who is signed in on this computer, and whether the service says so too.
 fn who(session: &Session, known: &mut Option<(u64, Player)>) -> Me {
     let r = session.signed().and_then(|s| {
@@ -559,7 +847,7 @@ fn who(session: &Session, known: &mut Option<(u64, Player)>) -> Me {
     });
     let (sign, online) = (Sign::In, true);
     match r {
-        Ok(p) => Me { sign, online, name: p.name, id: p.id, message: String::new() },
+        Ok(p) => Me { sign, online, name: p.name, id: p.id, ..Me::default() },
         Err(Trouble::SignedOut) => Me::default(),
         Err(t) => {
             let name = session.on_device().unwrap_or_default();
@@ -567,9 +855,9 @@ fn who(session: &Session, known: &mut Option<(u64, Player)>) -> Me {
                 || matches!(&t, Trouble::Refused { code, .. } if code == "RATE_LIMITED" || code.starts_with("HTTP 5"));
             if wait {
                 let id = known.as_ref().filter(|(_, p)| p.name == name).map(|(_, p)| p.id.clone()).unwrap_or_default();
-                return Me { sign, online: false, name, id, message: String::new() };
+                return Me { sign, name, id, ..Me::default() };
             }
-            Me { sign: Sign::Held, online: false, name, id: String::new(), message: t.words() }
+            Me { sign: Sign::Held, name, message: t.words(), ..Me::default() }
         }
     }
 }

@@ -13,7 +13,7 @@ A whole Infinity on this computer, for testing a game with nobody else and no ac
 
   infinity-dev network <game> [player ...]
       Starts it for the game with this id, until Ctrl-C. The players are Ann, Bob, Cid and Dan, or those you name.
-      Type ban <player> or unban <player> there, to see what your game does.
+      Type ban <player>, unban <player> or friends <player> <player> there, to see what your game does.
 
   infinity-dev servers <game> [player ...]
       The same, for a game that lists servers and not its players' rooms.
@@ -21,6 +21,7 @@ A whole Infinity on this computer, for testing a game with nobody else and no ac
   infinity-dev play <player> <program> [argument ...]
       Starts a program as one of the players. Nothing in the program changes: it is signed in to this network.
       Set INFINITY_FORCE_RELAY=1 to try it through the relay.
+      As the player new, nobody is signed in: try your sign-in. A page stands in for Discord.
 
   infinity-dev pass <player> <server's address>
       Prints a pass, for trying a server that has no game yet. The address is the server's own, exactly.
@@ -30,6 +31,9 @@ Try it with the SDK's example, in three windows:
   infinity-dev play Ann room host
   infinity-dev play Bob room join <the code it shows>
 ";
+
+/// The one who is not signed in yet.
+const NOBODY: &str = "new";
 
 /// The players' account files, for `play` to find.
 fn folder() -> PathBuf {
@@ -43,9 +47,13 @@ fn listen_to_keys(n: Network) {
             let done = match line.trim().split_once(' ') {
                 Some(("ban", who)) => n.ban(who.trim(), true),
                 Some(("unban", who)) => n.ban(who.trim(), false),
+                Some(("friends", two)) => two.trim().split_once(' ').is_some_and(|(a, b)| n.befriend(a, b.trim())),
                 _ => false,
             };
-            println!("{}", if done { "done" } else { "ban <player>, or unban <player>" });
+            println!(
+                "{}",
+                if done { "done" } else { "no: ban <player>, unban <player>, or friends <player> <player>" }
+            );
         }
     });
 }
@@ -64,7 +72,7 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
         tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
     })?;
     // Only what was made here.
-    for p in &players {
+    for p in players.iter().map(String::as_str).chain([NOBODY]) {
         let _ = std::fs::remove_dir_all(accounts(&folder(), p));
     }
     let _ = std::fs::remove_dir(folder());
@@ -77,6 +85,9 @@ fn running(player: &str) -> Result<(String, String, PathBuf), String> {
         return Err("start the network first: infinity-dev network <game>".into());
     };
     let dir = accounts(&folder(), player);
+    if player.eq_ignore_ascii_case(NOBODY) {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
     if dir.is_dir() { Ok((identity, beholder, dir)) } else { Err(format!("there is no player {player}")) }
 }
 

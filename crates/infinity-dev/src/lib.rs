@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A whole Infinity on this computer: the network's own Identity service, Beholder and relay, with made-up players who
-//! are signed in already. Everything listens on this computer alone, is kept in memory, and is gone when it stops.
+//! are signed in already, and a stand-in for Discord to sign in with. Everything listens on this computer alone, is kept in memory, and is gone when it stops.
+
+mod discord;
 
 use axum::Router;
 use beholder_core::http::{AppState, Relay};
@@ -61,6 +63,11 @@ fn err(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
 
+/// FNV-1a 64.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
 fn key() -> [u8; 32] {
     let mut seed = [0; 32];
     getrandom::fill(&mut seed).expect("the system gives random numbers");
@@ -104,6 +111,7 @@ impl Network {
         for name in players {
             registry
                 .register_with(name, Some(PIN), clock() / 1000, false)
+                .and_then(|_| registry.link_discord(name, PIN, &discord::account(name), clock() / 1000))
                 .map_err(|e| format!("player {name}: {e}"))?;
         }
         let (listener, identity) = listen(ports.identity).await?;
@@ -111,8 +119,9 @@ impl Network {
             infinity::account::write_test_store(&accounts(folder, name), &identity, name, PIN);
         }
         let issuer = Issuer::new(identity.clone(), "dev", SigningKey::from_bytes(&key()), 600);
-        let accounts = Accounts::new(registry, None, clock, Arc::new(NoSeats));
-        serve(listener, identity::provider::router(Provider::new(accounts.clone(), issuer, "infinity-dev")));
+        let accounts = discord::with(Accounts::new(registry, None, clock, Arc::new(NoSeats)), &identity);
+        let service = identity::provider::router(Provider::new(accounts.clone(), issuer, "infinity-dev"));
+        serve(listener, discord::route(service, players));
 
         let passes = SigningKey::from_bytes(&key());
         let control = UdpSocket::bind((Ipv4Addr::LOCALHOST, ports.relay)).await.map_err(err("the relay"))?;
@@ -146,6 +155,12 @@ impl Network {
         } else {
             registry.unban(player).is_ok_and(|n| n > 0)
         }
+    }
+
+    /// Makes two players friends. False: they are, or one of them is nobody.
+    pub fn befriend(&self, one: &str, other: &str) -> bool {
+        let (registry, now) = (self.accounts.registry(), identity::http::system_clock()() / 1000);
+        registry.request_friend(one, other, now).is_ok() && registry.accept_friend(other, one, now).is_ok()
     }
 
     /// What the SDK is opened with to be this player.

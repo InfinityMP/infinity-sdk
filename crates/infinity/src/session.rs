@@ -9,6 +9,7 @@ use crate::Log;
 use crate::account::{self, Account, Lookup};
 use crate::http::{Http, Method, QUICK, Reply};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -76,6 +77,8 @@ struct Inner {
     count: u64,
     /// Failed tries to reach the service in a row.
     misses: u32,
+    /// The game ends: nobody signs in again.
+    over: bool,
 }
 
 pub struct Session {
@@ -84,6 +87,8 @@ pub struct Session {
     base: String,
     /// Reads the shared store.
     read: Box<dyn Fn() -> Lookup + Send + Sync>,
+    /// Where that is.
+    file: Option<PathBuf>,
     inner: Mutex<Inner>,
 }
 
@@ -96,18 +101,41 @@ fn refused(r: &Reply) -> Trouble {
 
 impl Session {
     /// `folder`: where the shared account file is, when it is not in its usual place.
-    pub fn new(log: Log, http: Http, identity: &str, folder: Option<std::path::PathBuf>) -> Session {
+    pub fn new(log: Log, http: Http, identity: &str, folder: Option<PathBuf>) -> Session {
         let base = crate::base(identity);
-        let at = base.clone();
-        let read: Box<dyn Fn() -> Lookup + Send + Sync> = match folder {
-            Some(d) => Box::new(move || account::load_from(&d.join(account::FILE), &at)),
-            None => Box::new(move || account::load(&at)),
-        };
-        Session::with_reader(log, http, &base, read)
+        let file = folder.map(|d| d.join(account::FILE)).or_else(account::path);
+        let (at, from) = (base.clone(), file.clone());
+        let read = move || from.as_ref().map_or(Lookup::SignedOut, |f| account::load_from(f, &at));
+        Session { file, ..Session::with_reader(log, http, &base, Box::new(read)) }
     }
 
     fn with_reader(log: Log, http: Http, base: &str, read: Box<dyn Fn() -> Lookup + Send + Sync>) -> Session {
-        Session { log, http, base: base.into(), read, inner: Mutex::default() }
+        Session { log, http, base: base.into(), read, file: None, inner: Mutex::default() }
+    }
+
+    /// Signs this account in, in every Infinity game on this computer. Err: why not.
+    pub fn keep(&self, a: &Account) -> Result<(), String> {
+        account::put(self.file.as_ref().ok_or("no folder for the account file")?, &self.base, a, true)
+    }
+
+    /// Signs the player out of every Infinity game on this computer.
+    pub fn sign_out(&self) -> Result<(), String> {
+        match ((self.read)(), &self.file) {
+            (Lookup::SignedIn(a), Some(f)) => account::remove(f, &self.base, &a.name)?,
+            (Lookup::Unreadable(why), _) => return Err(why),
+            _ => {}
+        }
+        // Offline at once, and not when the service notices.
+        let _ = self.signed();
+        Ok(())
+    }
+
+    pub fn http(&self) -> &Http {
+        &self.http
+    }
+
+    pub fn identity(&self) -> &str {
+        &self.base
     }
 
     /// The account on this device, whether or not the service answers.
@@ -148,6 +176,9 @@ impl Session {
     /// The session, signed in now when there is none.
     pub fn signed(&self) -> Result<Signed, Trouble> {
         let mut i = self.lock();
+        if i.over {
+            return Err(Trouble::SignedOut);
+        }
         let account = match (self.read)() {
             Lookup::SignedIn(a) => a,
             Lookup::SignedOut => {
@@ -259,6 +290,17 @@ impl Session {
         }
     }
 
+    /// The friends and their accounts: `{"friendAccounts": [{"name", "uid"}]}`.
+    pub fn friend_accounts(&self) -> Result<Value, Trouble> {
+        let auth = format!("Bearer {}", self.token_for(crate::token::SELF)?);
+        let r = self.http.send(Method::Get, &self.url("/friends/names"), &[("Authorization", &auth)], None, QUICK);
+        match r {
+            Ok(r) if r.ok() => Ok(r.body),
+            Ok(r) => Err(refused(&r)),
+            Err(e) => Err(self.miss(&mut self.lock(), &e)),
+        }
+    }
+
     /// The Identity Provider's public keys (no sign-in needed).
     pub fn keys(&self) -> Result<Value, String> {
         let r = self.http.send(Method::Get, &self.url("/keys"), &[], None, QUICK)?;
@@ -267,7 +309,11 @@ impl Session {
 
     /// The game ends: offline at once, instead of when the session runs out.
     pub fn end(&self) {
-        let old = self.lock().signed.take();
+        let old = {
+            let mut i = self.lock();
+            i.over = true;
+            i.signed.take()
+        };
         if let Some(s) = old {
             self.end_token(&s);
         }

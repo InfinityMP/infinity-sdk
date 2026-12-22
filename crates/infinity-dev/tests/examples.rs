@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The examples in C, compiled as the README says and run as programs of their own.
 
+mod browser;
+
 use infinity_dev::{Lists, Network, Ports, accounts};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -21,9 +23,8 @@ fn libraries() -> PathBuf {
     std::env::current_exe().unwrap().parent().unwrap().into()
 }
 
-fn compile(sources: &[&str], with_infinity: bool) -> PathBuf {
+fn compile(sources: &[&str], with_infinity: bool, name: &str) -> PathBuf {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let name = Path::new(sources[0]).file_stem().unwrap().to_str().unwrap();
     let dir = folder("programs");
     let target = if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" };
     let mut build = cc::Build::new();
@@ -125,7 +126,7 @@ fn network(name: &str, lists: Lists) -> (&'static Network, PathBuf) {
 
 #[test]
 fn a_room_in_one_file() {
-    let program = compile(&["room.c"], true);
+    let program = compile(&["room.c"], true, "room");
     let (n, at) = network("room", Lists::Rooms);
     let ann = Program::start(&program, &["host"], "Ann", n, &at);
     let code = ann.says("Code: ").rsplit(' ').next().unwrap().to_string();
@@ -136,8 +137,20 @@ fn a_room_in_one_file() {
 }
 
 #[test]
+fn a_new_player_signs_in_from_the_game() {
+    let program = compile(&["room.c"], true, "room-new");
+    let (n, at) = network("new", Lists::Rooms);
+    let _ = std::fs::remove_dir_all(accounts(&at, "Zoe"));
+    let zoe = Program::start(&program, &["host"], "Zoe", n, &at);
+    let says = zoe.says("Open http");
+    let word = |n: usize| says.split(' ').nth(n).unwrap();
+    browser::log_in(word(1), word(6), "Zoe");
+    zoe.says("Code: ");
+}
+
+#[test]
 fn a_server_and_its_players() {
-    let (server, client) = (compile(&["server.c"], true), compile(&["client.c"], true));
+    let (server, client) = (compile(&["server.c"], true, "server"), compile(&["client.c"], true, "client"));
     let (n, at) = network("servers", Lists::Servers);
     let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     let address = format!("http://127.0.0.1:{port}");
@@ -157,7 +170,7 @@ fn a_server_and_its_players() {
 
 #[test]
 fn a_game_that_knows_only_netplay() {
-    let program = compile(&["game.c", "game_netplay.c"], false);
+    let program = compile(&["game.c", "game_netplay.c"], false, "game");
     let plugin =
         libraries().join(format!("{}infinity_netplay{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX));
     let (n, at) = network("game", Lists::Rooms);

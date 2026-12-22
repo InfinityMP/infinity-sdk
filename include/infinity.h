@@ -83,15 +83,18 @@ INFINITY_API uint32_t infinity_version(void);
 enum {                              /* InfinityEvent.kind                 and what else is in it */
     INFINITY_EV_ACCOUNT = 1,        /* infinity_account changed */
     INFINITY_EV_FRIENDS = 2,        /* infinity_friends changed */
-    INFINITY_EV_INVITE = 3,         /* an invitation came: name (who), id */
+    INFINITY_EV_INVITE = 3,         /* an invitation came: name (who), id, text (the room's or server's name) */
     INFINITY_EV_LISTINGS = 4,       /* infinity_listings changed, or error */
     INFINITY_EV_ROOM = 5,           /* infinity_room changed: hosting, joined, left, or error */
     INFINITY_EV_PEER_JOINED = 6,    /* peer, name */
     INFINITY_EV_PEER_LEFT = 7,      /* peer, name, text (why) */
     INFINITY_EV_PASS = 8,           /* infinity_server_pass has one for text (the server), or error */
-    INFINITY_EV_PLAY = 9,           /* the player chose this outside the game: id (give it to infinity_join), or text
-                                       (a server's address) */
-    INFINITY_EV_SCORES = 10         /* infinity_scores has the rows of the board in text, or error */
+    INFINITY_EV_PLAY = 9,           /* go there: chosen outside the game, or by infinity_join. id (give it to infinity_join),
+                                       or text: a server's address. It can be anybody's server: a game that plays on its
+                                       own ones only checks it first */
+    INFINITY_EV_SCORES = 10,        /* infinity_scores has the rows of the board in text, or error */
+    INFINITY_EV_ASKED = 11          /* infinity_friend_add, infinity_friend_remove or infinity_invite is done, or error:
+                                       name (whom), text (how it went, in words for the player) */
 };
 
 typedef struct InfinityEvent {
@@ -111,8 +114,10 @@ INFINITY_API int infinity_poll(Infinity *inf, InfinityEvent *out);
 
 enum {                              /* InfinityAccount.state */
     INFINITY_SIGNED_OUT = 0,
-    INFINITY_SIGN_IN_OPEN = 1,      /* show code and url (as a QR code too): the player confirms in a browser */
-    INFINITY_CHOOSE_NAME = 2,       /* a new player: ask for a gamertag (name holds a suggestion), infinity_sign_in_name */
+    INFINITY_SIGN_IN_OPEN = 1,      /* open url in a browser, or show it as a QR code, and show code: the player sees the
+                                       same one there */
+    INFINITY_CHOOSE_NAME = 2,       /* a new player: ask for a gamertag (name holds a free one), infinity_sign_in_name.
+                                       message says why the last one they tried is not theirs */
     INFINITY_SIGNED_IN = 3,
     INFINITY_ACCOUNT_HELD = 4       /* cannot play: message says why, in words for the player */
 };
@@ -126,12 +131,12 @@ typedef struct InfinityAccount {
     char avatar_url[256];
     char code[16];
     char url[256];
-    char message[256];
+    char message[256];              /* signed out: why the last sign-in did not work, or "" */
 } InfinityAccount;
 
 INFINITY_API int infinity_account(Infinity *inf, InfinityAccount *out);
-/* Starts a sign-in in the player's browser. Not needed when the Launcher signed them in. INFINITY_E_REFUSED when only
- * the Launcher can. */
+/* Starts a sign-in: INFINITY_EV_ACCOUNT when there is something to show. Not needed when the Launcher signed them in.
+ * Signed in here, they are signed in to every Infinity game on this computer. */
 INFINITY_API int infinity_sign_in(Infinity *inf);
 INFINITY_API int infinity_sign_in_name(Infinity *inf, const char *gamertag);
 INFINITY_API int infinity_sign_in_cancel(Infinity *inf);
@@ -161,14 +166,16 @@ typedef struct InfinityFriend {
     uint32_t state;
     uint32_t joinable;              /* plays this game where you can follow: give join to infinity_join */
     char name[32];
-    char id[64];
+    char id[64];                    /* the account, as in InfinityPeer. A moment after the friend */
     char avatar_url[256];
     char game[48];                  /* what they play, for the player to read */
     char join[64];
 } InfinityFriend;
 
+/* Those who ask first, then friends, the ones who play first, then those who were asked. It is kept up to date, and more
+ * often while the game asks for it: call it each frame while the player looks at it. */
 INFINITY_API int infinity_friends(Infinity *inf, InfinityFriend *out, uint32_t cap);
-/* Asks to be friends, or accepts when they asked first. */
+/* Asks to be friends, or accepts when they asked first. This and the next two are answered by INFINITY_EV_ASKED. */
 INFINITY_API int infinity_friend_add(Infinity *inf, const char *name);
 /* Ends a friendship, or declines or takes back a request. */
 INFINITY_API int infinity_friend_remove(Infinity *inf, const char *name);
@@ -180,8 +187,9 @@ typedef struct InfinityInvite {
     char text[128];                 /* the room's or server's name */
 } InfinityInvite;
 
-/* Invites a friend to the room or server this player is in. */
+/* Invites a friend to the room or server this player is in: INFINITY_E_GONE when there is none. */
 INFINITY_API int infinity_invite(Infinity *inf, const char *name);
+/* The invitations that wait. One is gone after 5 minutes, or when the player followed it. */
 INFINITY_API int infinity_invites(Infinity *inf, InfinityInvite *out, uint32_t cap);
 INFINITY_API int infinity_invite_dismiss(Infinity *inf, const char *id);
 

@@ -9,6 +9,7 @@
 //! its `send` is called from everywhere: it goes to the game's socket and no further.
 
 pub mod abi;
+mod browser;
 
 use abi::*;
 use infinity::rooms::{Came, Event, HOST, Info, PLAYERS, Rooms, Stage, stand_in, stands_for};
@@ -91,6 +92,14 @@ struct Inside {
     parting: Option<Parting>,
 }
 
+/// A sign-in the game asked for: a page in the browser, since nothing here is shown in the game.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignIn {
+    Asked,
+    Opened,
+    Named,
+}
+
 #[derive(Default)]
 struct State {
     /// None once it was stopped.
@@ -112,6 +121,8 @@ struct State {
     /// What the player chose outside the game: the room, until the list came; the server.
     chosen: Option<String>,
     server: Option<String>,
+    /// The player asked for a sign-in, and this is what became of it.
+    signing_in: Option<SignIn>,
     /// Said by `outbound`, for the next tick.
     later: Vec<Tell>,
 }
@@ -146,6 +157,7 @@ impl State {
 pub struct Provider {
     game: Game,
     log: Log,
+    browser: fn(&str),
     state: Mutex<State>,
 }
 
@@ -252,6 +264,7 @@ impl Provider {
             match told {
                 Told::Account => {
                     tell.push(Tell::Player);
+                    self.signing_in(&mut s, &inf);
                     self.open_room(&mut s, &inf);
                     if inf.me().sign != Sign::In {
                         tell.extend(std::mem::take(&mut s.searches).into_iter().map(|r| Tell::Found(r, Vec::new())));
@@ -279,7 +292,7 @@ impl Provider {
                     self.moved(&mut s, &inf, room.stage, room.error, &mut tell);
                 }
                 // The game sees who comes and goes in its own protocol, and asks for a pass again.
-                Told::Room(Event::Joined { .. } | Event::Left { .. } | Event::Pass { .. }) => {}
+                Told::Room(Event::Joined { .. } | Event::Left { .. } | Event::Pass { .. }) | Told::Social(_) => {}
             }
         }
         self.part(&mut s, &inf);
@@ -287,6 +300,53 @@ impl Provider {
         drop(s);
         self.tell(tell);
         self.flush(&inf);
+    }
+
+    /// The next step of a sign-in the game asked for.
+    fn signing_in(&self, s: &mut State, inf: &Infinity) {
+        let Some(step) = s.signing_in else { return };
+        let me = inf.me();
+        s.signing_in = match (me.sign, step) {
+            (Sign::Open, SignIn::Asked) => {
+                (self.browser)(&me.url);
+                Some(SignIn::Opened)
+            }
+            // There is nowhere to ask for another name: a new player begins with the one that is free.
+            (Sign::Choose, SignIn::Asked | SignIn::Opened) if !me.name.is_empty() => {
+                inf.sign_in_name(&me.name);
+                Some(SignIn::Named)
+            }
+            (Sign::Open | Sign::Choose, step) => Some(step),
+            (Sign::Out, SignIn::Asked) if me.message.is_empty() => Some(step),
+            _ => {
+                if !me.message.is_empty() {
+                    self.log.line(&format!("the sign-in did not work: {}", me.message));
+                }
+                None
+            }
+        };
+    }
+
+    /// Whether something is shown: a page to sign in. Friends are the Launcher's to show.
+    pub fn open_page(&self, page: &str) -> bool {
+        let mut s = self.lock();
+        let Some(inf) = s.inf.clone().filter(|_| page == "account") else { return false };
+        let me = inf.me();
+        match me.sign {
+            Sign::In => return false,
+            Sign::Open => (self.browser)(&me.url),
+            _ => {
+                s.signing_in = Some(SignIn::Asked);
+                inf.sign_in();
+            }
+        }
+        true
+    }
+
+    pub fn playing_on(&self, address: Option<&str>) {
+        if let Some(inf) = self.infinity() {
+            inf.playing_on(address);
+        }
     }
 
     /// Ends what the game is done with, once its last words are out.
@@ -691,6 +751,16 @@ unsafe extern "C" fn outbound(user: *mut c_void, data: *const u8, length: u32, t
     unsafe { ours(user, 1, |p| p.outbound(bytes(data, length), to).into()) }
 }
 
+unsafe extern "C" fn open_page(user: *mut c_void, page: *const c_char) -> c_int {
+    // SAFETY: as above.
+    unsafe { ours(user, 0, |p| read(page).is_some_and(|page| p.open_page(page)).into()) }
+}
+
+unsafe extern "C" fn playing_on(user: *mut c_void, address: *const c_char) {
+    // SAFETY: as above.
+    unsafe { ours(user, (), |p| p.playing_on(read(address))) }
+}
+
 unsafe extern "C" fn server(user: *mut c_void, address: *const c_char, out: *mut NetplayServer) {
     // SAFETY: as above, and the place is checked.
     unsafe {
@@ -724,14 +794,14 @@ fn game_log(g: &NetplayGame) -> Log {
 }
 
 /// The table for this game, with these settings but the game's own log. None: Infinity cannot serve it. What is made
-/// here stays for as long as the program runs: the game may call it at any time.
-pub fn provider(game: NetplayGame, settings: Settings) -> Option<&'static NetplayProvider> {
+/// here stays for as long as the program runs: the game may call it at any time. `browser` opens a page.
+pub fn provider(game: NetplayGame, settings: Settings, browser: fn(&str)) -> Option<&'static NetplayProvider> {
     let log = game_log(&game);
     let state = Mutex::new(State {
-        inf: Some(Arc::new(Infinity::open(Settings { log: log.clone(), ..settings })?)),
+        inf: Some(Arc::new(Infinity::open(Settings { log: log.clone(), leave_invitations: true, ..settings })?)),
         ..State::default()
     });
-    let ours = Box::leak(Box::new(Provider { game: Game(game), log, state }));
+    let ours = Box::leak(Box::new(Provider { game: Game(game), log, browser, state }));
     let rooms = game.shape & ROOMS != 0;
     Some(Box::leak(Box::new(NetplayProvider {
         size: size_of::<NetplayProvider>() as u32,
@@ -742,7 +812,7 @@ pub fn provider(game: NetplayGame, settings: Settings) -> Option<&'static Netpla
         stop: Some(stop),
         tick: Some(tick),
         player: Some(player),
-        open_page: None,
+        open_page: Some(open_page),
         search: rooms.then_some(search),
         hosting: rooms.then_some(hosting),
         admit: rooms.then_some(admit),
@@ -750,7 +820,7 @@ pub fn provider(game: NetplayGame, settings: Settings) -> Option<&'static Netpla
         inbound: rooms.then_some(inbound),
         outbound: rooms.then_some(outbound),
         server: (game.shape & SERVER != 0).then_some(server),
-        playing_on: None,
+        playing_on: Some(playing_on),
         report: None,
         scores: None,
     })))
@@ -771,7 +841,7 @@ pub unsafe extern "C" fn netplay_provider(game: *const NetplayGame) -> *const Ne
         // Without it the room's key is for this run only.
         let _ = std::fs::create_dir_all(folder);
         let log = game_log(&g);
-        let made = provider(g, Settings::usual(id, build, folder.as_ref(), log.clone()));
+        let made = provider(g, Settings::usual(id, build, folder.as_ref(), log.clone()), browser::open);
         if made.is_none() {
             log.line(&format!("Infinity cannot serve this game: is {id:?} its id, and {build:?} its build?"));
         }

@@ -24,6 +24,7 @@
 
 use crate::line::{self, Hello, Line, Papers, Refusal, RoomKey};
 use crate::listing::{self, Kind, Listing};
+use crate::social::Here;
 use crate::token::{Bad, Got, Keyring, Passes, Player, Side, audience};
 use crate::{Log, code};
 use beholder_client::engine::{self, Done, Engine, Job};
@@ -589,6 +590,14 @@ impl Rooms {
         find(&self.list, &listing::read_code(id_or_code).unwrap_or_else(|| id_or_code.trim().into()))
     }
 
+    /// The address of the server in the list with this id.
+    pub fn server(&self, id: &str) -> Option<String> {
+        self.list.iter().find_map(|l| match &l.kind {
+            Kind::Server { address, .. } if l.id == id => Some(address.clone()),
+            _ => None,
+        })
+    }
+
     pub fn version(&self) -> &str {
         &self.version
     }
@@ -700,6 +709,26 @@ impl Rooms {
                 name: i.room.name.clone(),
                 error: 0,
             },
+        }
+    }
+
+    /// The room as this player's friends and those they invite may know it.
+    pub fn here(&self) -> Option<Here> {
+        match &self.place {
+            Place::Host(h) if !h.id.is_empty() => Some(Here {
+                code: h.code.clone(),
+                name: h.info.name.clone(),
+                hidden: h.info.hidden,
+                full: h.players() >= h.info.max,
+            }),
+            Place::Inside(i) => Some(Here {
+                code: listing::code(&i.key),
+                name: i.room.name.clone(),
+                hidden: matches!(i.room.kind, Kind::Room { hidden: true, .. }),
+                // Only the host knows how many there are by now.
+                full: false,
+            }),
+            _ => None,
         }
     }
 

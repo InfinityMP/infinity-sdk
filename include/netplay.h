@@ -154,7 +154,8 @@ typedef struct NetplayProvider {
     /* 1 and *out filled in when a player is signed in, else 0. One who signed in before has their name from the very
      * beginning; when more is known, player_changed says so. */
     int (*player)(void *user, NetplayPlayer *out);
-    /* The player wants to sign in, see friends, or invite someone. 1 when the provider shows something of its own. */
+    /* The player wants to sign in, see friends, or invite someone. 1 when the provider shows something of its own, in
+     * the game or in the browser. */
     int (*open_page)(void *user, const char *page); /* "account", "friends", "invite" */
 
     /* NETPLAY_ROOMS */

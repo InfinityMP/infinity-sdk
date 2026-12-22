@@ -2,7 +2,8 @@
 //! The library behind `include/infinity.h`.
 //!
 //! - [`rooms`]: everything about a room, as pure logic: it is fed time, datagrams and answers, and says what to send.
-//! - [`run`]: the threads around it: one for the socket and time, one for Beholder, one for the Identity service.
+//! - [`run`]: the threads around it: one for the socket and time, one for Beholder, two for the Identity service.
+//! - [`signin`], [`social`]: a sign-in from inside the game; friends and invitations.
 //! - [`ffi`]: the C functions.
 //! - [`line`]: the encrypted line between two players; [`token`]: the passes that prove who they are.
 //! - [`server`]: the other side: a game's own server.
@@ -17,6 +18,8 @@ pub mod rooms;
 pub mod run;
 pub mod server;
 pub mod session;
+pub mod signin;
+pub mod social;
 pub mod token;
 
 use std::sync::Arc;

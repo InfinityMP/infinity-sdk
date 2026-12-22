@@ -1,6 +1,6 @@
 /* A whole online game in one file: sign in, host or join by code, and tell each other things.
  *     room host            opens a room and prints its code
- *     room join <code>     joins it */
+ *     room join <code>     joins it. "f.Ann" in place of the code joins the friend Ann, wherever she plays */
 #define _DEFAULT_SOURCE /* usleep, on Linux with -std=c11 */
 #include "infinity.h"
 
@@ -26,11 +26,10 @@ int main(int argc, char **argv) {
             if (e.kind == INFINITY_EV_ACCOUNT) {
                 InfinityAccount me = {.size = sizeof me};
                 infinity_account(inf, &me);
-                if (me.state == INFINITY_SIGNED_OUT && infinity_sign_in(inf) < 0)
-                    printf("Sign in with the Infinity Launcher first.\n");
+                if (me.message[0]) return printf("%s\n", me.message);
+                if (me.state == INFINITY_SIGNED_OUT) infinity_sign_in(inf);
                 if (me.state == INFINITY_SIGN_IN_OPEN) printf("Open %s and check it shows %s\n", me.url, me.code);
                 if (me.state == INFINITY_CHOOSE_NAME) infinity_sign_in_name(inf, me.name);
-                if (me.state == INFINITY_ACCOUNT_HELD) printf("%s\n", me.message);
                 if (me.state == INFINITY_SIGNED_IN && !started++) {
                     InfinityRoomInfo room = {.size = sizeof room, .max_players = 4, .name = me.name};
                     if (argc > 2) infinity_join(inf, argv[2]);

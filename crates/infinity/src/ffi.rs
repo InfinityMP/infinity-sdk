@@ -23,6 +23,7 @@ pub mod server;
 use crate::listing::Kind;
 use crate::rooms::{Came, Event, Info, Stage};
 use crate::run::{Infinity, Settings, Sign, Told};
+use crate::social::{Friend, Heard, Invite, State};
 use crate::token::Got;
 use crate::{Log, code};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -31,12 +32,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const VERSION: u32 = 1;
 const EV_ACCOUNT: u32 = 1;
+const EV_FRIENDS: u32 = 2;
+const EV_INVITE: u32 = 3;
 const EV_LISTINGS: u32 = 4;
 const EV_ROOM: u32 = 5;
 const EV_PEER_JOINED: u32 = 6;
 const EV_PEER_LEFT: u32 = 7;
 const EV_PASS: u32 = 8;
 const EV_PLAY: u32 = 9;
+const EV_ASKED: u32 = 11;
 
 #[repr(C)]
 pub struct InfinityConfig {
@@ -75,6 +79,28 @@ pub struct InfinityAccount {
     code: [u8; 16],
     url: [u8; 256],
     message: [u8; 256],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityFriend {
+    size: u32,
+    state: u32,
+    joinable: u32,
+    name: [u8; 32],
+    id: [u8; 64],
+    avatar_url: [u8; 256],
+    game: [u8; 48],
+    join: [u8; 64],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityInvite {
+    size: u32,
+    id: [u8; 64],
+    from: [u8; 32],
+    text: [u8; 128],
 }
 
 #[repr(C)]
@@ -147,6 +173,10 @@ unsafe trait Given: Copy {
 unsafe impl Given for InfinityEvent {}
 // SAFETY: as above.
 unsafe impl Given for InfinityAccount {}
+// SAFETY: as above.
+unsafe impl Given for InfinityFriend {}
+// SAFETY: as above.
+unsafe impl Given for InfinityInvite {}
 // SAFETY: as above.
 unsafe impl Given for InfinityListing {}
 // SAFETY: as above.
@@ -314,7 +344,14 @@ pub unsafe extern "C" fn infinity_poll(inf: *const Infinity, out: *mut InfinityE
         let Some(told) = with(inf, None, Infinity::poll) else { return 0 };
         let mut e = InfinityEvent::empty();
         match told {
-            Told::Account => e.kind = EV_ACCOUNT,
+            Told::Account | Told::Social(Heard::Me) => e.kind = EV_ACCOUNT,
+            Told::Social(Heard::Friends) => e.kind = EV_FRIENDS,
+            Told::Social(Heard::Invite { from, id, text: t }) => {
+                (e.kind, e.name, e.id, e.text) = (EV_INVITE, text(&from), text(&id), text(&t));
+            }
+            Told::Social(Heard::Asked { name, error, text: t }) => {
+                (e.kind, e.name, e.error, e.text) = (EV_ASKED, text(&name), error, text(&t));
+            }
             Told::Play(what) if what.contains("://") => (e.kind, e.text) = (EV_PLAY, text(&what)),
             Told::Play(what) => (e.kind, e.id) = (EV_PLAY, text(&what)),
             Told::Room(Event::Listings { error, text: t }) => {
@@ -343,12 +380,17 @@ pub unsafe extern "C" fn infinity_account(inf: *const Infinity, out: *mut Infini
             give_one(out, || InfinityAccount {
                 state: match me.sign {
                     Sign::Out => 0,
+                    Sign::Open => 1,
+                    Sign::Choose => 2,
                     Sign::In => 3,
                     Sign::Held => 4,
                 },
                 online: me.online.into(),
                 name: text(&me.name),
                 id: text(&me.id),
+                avatar_url: text(&me.avatar),
+                code: text(&me.code),
+                url: text(&me.url),
                 message: text(&me.message),
                 ..InfinityAccount::empty()
             })
@@ -356,15 +398,111 @@ pub unsafe extern "C" fn infinity_account(inf: *const Infinity, out: *mut Infini
     }
 }
 
-/// Signing in is the Launcher's for now, and this says so.
 #[unsafe(no_mangle)]
-pub extern "C" fn infinity_sign_in(_: *const Infinity) -> c_int {
-    code::REFUSED
+pub unsafe extern "C" fn infinity_sign_in(inf: *const Infinity) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with(inf, code::ARGUMENT, Infinity::sign_in) }
+}
+
+/// A function that takes a text and says how that went.
+unsafe fn with_text(inf: *const Infinity, t: *const c_char, what: impl FnOnce(&Infinity, &str) -> i32) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(t) = read(t) else { return code::ARGUMENT };
+        with(inf, code::ARGUMENT, |i| what(i, t))
+    }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn infinity_sign_in_name(_: *const Infinity, _: *const c_char) -> c_int {
-    code::REFUSED
+pub unsafe extern "C" fn infinity_sign_in_name(inf: *const Infinity, gamertag: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with_text(inf, gamertag, Infinity::sign_in_name) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_sign_in_cancel(inf: *const Infinity) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            i.sign_in_cancel();
+            code::OK
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_sign_out(inf: *const Infinity) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            i.sign_out();
+            code::WAIT
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_friends(inf: *const Infinity, out: *mut InfinityFriend, cap: u32) -> c_int {
+    let one = |f: Friend| InfinityFriend {
+        size: 0,
+        state: match f.state {
+            State::Offline => 0,
+            State::Online => 1,
+            State::Playing => 2,
+            State::AsksYou => 3,
+            State::Asked => 4,
+        },
+        joinable: f.place.is_some().into(),
+        name: text(&f.name),
+        id: text(&f.id),
+        avatar_url: text(&f.avatar),
+        game: text(&f.game),
+        join: text(&f.join()),
+    };
+    // SAFETY: passed on.
+    unsafe { with(inf, code::ARGUMENT, |i| give_all(out, cap, i.friends().into_iter().map(one).collect())) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_friend_add(inf: *const Infinity, name: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with_text(inf, name, Infinity::friend_add) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_friend_remove(inf: *const Infinity, name: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with_text(inf, name, Infinity::friend_remove) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_invite(inf: *const Infinity, name: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with_text(inf, name, Infinity::invite) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_invites(inf: *const Infinity, out: *mut InfinityInvite, cap: u32) -> c_int {
+    let one = |i: Invite| InfinityInvite { size: 0, id: text(&i.id()), from: text(&i.from), text: text(&i.text) };
+    // SAFETY: passed on.
+    unsafe { with(inf, code::ARGUMENT, |i| give_all(out, cap, i.invites().into_iter().map(one).collect())) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_invite_dismiss(inf: *const Infinity, id: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with_text(inf, id, Infinity::invite_dismiss) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_playing_on(inf: *const Infinity, address: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        if address.is_null() {
+            return with(inf, code::ARGUMENT, |i| i.playing_on(None));
+        }
+        with_text(inf, address, |i, a| i.playing_on(Some(a)))
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -441,13 +579,7 @@ pub unsafe extern "C" fn infinity_host(inf: *const Infinity, info: *const Infini
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn infinity_join(inf: *const Infinity, id_or_code: *const c_char) -> c_int {
     // SAFETY: passed on.
-    unsafe {
-        let Some(want) = read(id_or_code) else { return code::ARGUMENT };
-        with(inf, code::ARGUMENT, |i| match i.need_socket() {
-            code::OK => i.with(|r, now| r.join(want, now)),
-            e => e,
-        })
-    }
+    unsafe { with_text(inf, id_or_code, Infinity::join) }
 }
 
 #[unsafe(no_mangle)]
@@ -717,6 +849,8 @@ mod tests {
             InfinityConfig { size, flags, game, version, data_folder, identity, beholder, log, user }
             InfinityEvent { size, kind, error, peer, id, name, text }
             InfinityAccount { size, state, online, name, id, avatar_url, code, url, message }
+            InfinityFriend { size, state, joinable, name, id, avatar_url, game, join }
+            InfinityInvite { size, id, from, text }
             InfinityListing { size, kind, players, max_players, official, compatible, id, name, region, version, address, data, data_size }
             InfinityRoomInfo { size, max_players, players, hidden, name, data, data_size }
             InfinityRoom { size, state, me, peers, id, code, name, error }
@@ -737,12 +871,15 @@ mod tests {
             ("INFINITY_E_GONE", code::GONE),
             ("INFINITY_E_UNREACHABLE", code::UNREACHABLE),
             ("INFINITY_EV_ACCOUNT", EV_ACCOUNT as i32),
+            ("INFINITY_EV_FRIENDS", EV_FRIENDS as i32),
+            ("INFINITY_EV_INVITE", EV_INVITE as i32),
             ("INFINITY_EV_LISTINGS", EV_LISTINGS as i32),
             ("INFINITY_EV_ROOM", EV_ROOM as i32),
             ("INFINITY_EV_PEER_JOINED", EV_PEER_JOINED as i32),
             ("INFINITY_EV_PEER_LEFT", EV_PEER_LEFT as i32),
             ("INFINITY_EV_PASS", EV_PASS as i32),
             ("INFINITY_EV_PLAY", EV_PLAY as i32),
+            ("INFINITY_EV_ASKED", EV_ASKED as i32),
         ] {
             numbers += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
         }
@@ -760,6 +897,9 @@ mod tests {
             infinity_close(none);
             assert_eq!(infinity_poll(none, std::ptr::null_mut()), 0);
             assert_eq!(infinity_join(none, c"x".as_ptr()), code::ARGUMENT);
+            assert_eq!(infinity_friend_add(none, std::ptr::null()), code::ARGUMENT);
+            assert_eq!(infinity_playing_on(none, std::ptr::null()), code::ARGUMENT);
+            assert_eq!(infinity_friends(none, std::ptr::null_mut(), 5), code::ARGUMENT);
             assert_eq!(infinity_send(none, 0, std::ptr::null(), 5), code::ARGUMENT);
             assert_eq!(infinity_receive(none, std::ptr::null_mut(), std::ptr::null_mut(), 0), 0);
         }

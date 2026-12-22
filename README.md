@@ -7,8 +7,8 @@ servers, and leaderboards. It knows nothing about any game, so it fits all of th
 
 | | |
 | --- | --- |
-| **Works** | Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Servers: who a player is, the list, and word of players who may no longer play. Games with their own socket. The `netplay.h` plugin, for all of that |
-| **Not yet** | Signing in from the game (the Infinity Launcher does it), friends, invitations, leaderboards, a server's own accounts |
+| **Works** | Signing in, from the game or the Infinity Launcher. Friends and invitations, across rooms and servers. Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Servers: who a player is, the list, and word of players who may no longer play. Games with their own socket. The `netplay.h` plugin, for all of that |
+| **Not yet** | Leaderboards, a server's own accounts |
 
 A function that isn't written yet isn't in the library, so your linker tells you. It runs on Windows and Linux, the Steam
 Deck included.
@@ -68,7 +68,8 @@ infinity-dev play Ann ./client http://127.0.0.1:7000
 infinity-dev play Bob ./client http://127.0.0.1:7000
 ```
 
-Type `ban Bob` in the network's window, and the server puts Bob out. To try a server before its game can sign in,
+Type `ban Bob` in the network's window, and the server puts Bob out. `friends Ann Bob` makes them friends, and as the
+player `new` you try your game's sign-in: a page stands in for Discord. To try a server before its game can sign in,
 `infinity-dev pass Ann <the server's address>` prints a pass to send it.
 
 And a game that only knows `netplay.h`, with the plugin and without it:

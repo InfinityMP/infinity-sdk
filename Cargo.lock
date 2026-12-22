@@ -920,6 +920,7 @@ dependencies = [
  "identity",
  "infinity",
  "infinity-netplay",
+ "serde",
  "serde_json",
  "tokio",
 ]
