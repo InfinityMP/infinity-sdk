@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `infinity-dev`: see the help below.
+
+use infinity_dev::{ATTRIBUTION, Network, PLAYERS, Ports, accounts, answers};
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+const HELP: &str = "\
+A whole Infinity on this computer, for testing a game with nobody else and no account.
+
+  infinity-dev network <game> [player ...]
+      Starts it for the game with this id, until Ctrl-C. The players are Ann, Bob, Cid and Dan, or those you name.
+
+  infinity-dev play <player> <program> [argument ...]
+      Starts a program as one of the players. Nothing in the program changes: it is signed in to this network.
+      Set INFINITY_FORCE_RELAY=1 to try it through the relay.
+
+Try it with the SDK's example, in three windows:
+  infinity-dev network examplemp
+  infinity-dev play Ann room host
+  infinity-dev play Bob room join <the code it shows>
+";
+
+/// The players' account files, for `play` to find.
+fn folder() -> PathBuf {
+    std::env::temp_dir().join("infinity-dev")
+}
+
+fn network(game: &str, players: Vec<String>) -> Result<(), String> {
+    let players = if players.is_empty() { PLAYERS.map(String::from).to_vec() } else { players };
+    if answers(Ports::USUAL.identity).is_some() {
+        return Err("it is running already".into());
+    }
+    let run = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    run.block_on(async {
+        let n = Network::start(game, &players, &folder(), Ports::USUAL).await?;
+        println!("Infinity on this computer, for {game}.\n  players   {}", players.join(", "));
+        println!("  identity  {}\n  beholder  {}\n\n{ATTRIBUTION}\n\nCtrl-C stops it.", n.identity, n.beholder);
+        tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
+    })?;
+    // Only what was made here.
+    for p in &players {
+        let _ = std::fs::remove_dir_all(accounts(&folder(), p));
+    }
+    let _ = std::fs::remove_dir(folder());
+    Ok(())
+}
+
+fn play(player: &str, program: &str, arguments: &[String]) -> Result<ExitCode, String> {
+    let (Some(identity), Some(beholder)) = (answers(Ports::USUAL.identity), answers(Ports::USUAL.beholder)) else {
+        return Err("start the network first: infinity-dev network <game>".into());
+    };
+    let dir = accounts(&folder(), player);
+    if !dir.is_dir() {
+        return Err(format!("there is no player {player}"));
+    }
+    let status = Command::new(program)
+        .args(arguments)
+        .env("INFINITY_ACCOUNTS_DIR", dir)
+        .env("INFINITY_IDENTITY", identity)
+        .env("INFINITY_BEHOLDER", beholder)
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+}
+
+fn main() -> ExitCode {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let word = |n: usize| a.get(n).map(String::as_str);
+    let r = match (word(0), word(1), word(2)) {
+        (Some("network"), Some(game), _) => network(game, a[2..].to_vec()).map(|()| ExitCode::SUCCESS),
+        (Some("play"), Some(player), Some(program)) => play(player, program, &a[3..]),
+        _ => {
+            println!("{HELP}\n{ATTRIBUTION}");
+            return if a.is_empty() || word(0) == Some("--help") { ExitCode::SUCCESS } else { ExitCode::from(2) };
+        }
+    };
+    r.unwrap_or_else(|e| {
+        eprintln!("infinity-dev: {e}");
+        ExitCode::FAILURE
+    })
+}

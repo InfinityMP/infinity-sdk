@@ -1,0 +1,25 @@
+# A whole Infinity on one computer, to build and test a game against: the network's own Identity service, Beholder and
+# relay, with made-up players. Only for developers: a game never contains any of it.
+[package]
+name = "infinity-dev"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Not MIT like the SDK: it is built on the network's servers (LICENSE here, and the attribution line it prints).
+license = "AGPL-3.0-or-later"
+description = "A whole Infinity on one computer, for testing a game."
+
+[dependencies]
+infinity = { workspace = true, features = ["dev"] }
+identity = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "b9cef4cf8db98f21b526520aecf4635438c24643" }
+beholder = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
+beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
+beholder-relay = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
+axum = "0.7"
+ed25519-dalek.workspace = true
+getrandom = "0.3"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+
+[dev-dependencies]
+serde_json.workspace = true

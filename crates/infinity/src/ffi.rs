@@ -1,0 +1,747 @@
+// SPDX-License-Identifier: MIT
+//! The C functions of `include/infinity.h`. What they promise is written there.
+//!
+//! The structs here are the header's, field by field; a test holds their sizes to what a C compiler makes of it.
+
+#![allow(clippy::missing_safety_doc)] // the contract is in the header
+
+use crate::listing::Kind;
+use crate::rooms::{Came, Event, Info, Stage};
+use crate::run::{Infinity, Settings, Sign, Told};
+use crate::token::Got;
+use crate::{BEHOLDER, IDENTITY, Log, code};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::net::SocketAddrV4;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const VERSION: u32 = 1;
+const EV_ACCOUNT: u32 = 1;
+const EV_LISTINGS: u32 = 4;
+const EV_ROOM: u32 = 5;
+const EV_PEER_JOINED: u32 = 6;
+const EV_PEER_LEFT: u32 = 7;
+const EV_PASS: u32 = 8;
+
+#[repr(C)]
+pub struct InfinityConfig {
+    size: u32,
+    flags: u32,
+    game: *const c_char,
+    version: *const c_char,
+    data_folder: *const c_char,
+    identity: *const c_char,
+    beholder: *const c_char,
+    log: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    user: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityEvent {
+    size: u32,
+    kind: u32,
+    error: i32,
+    peer: u32,
+    id: [u8; 64],
+    name: [u8; 32],
+    text: [u8; 256],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityAccount {
+    size: u32,
+    state: u32,
+    online: u32,
+    name: [u8; 32],
+    id: [u8; 64],
+    avatar_url: [u8; 256],
+    code: [u8; 16],
+    url: [u8; 256],
+    message: [u8; 256],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityListing {
+    size: u32,
+    kind: u32,
+    players: u32,
+    max_players: u32,
+    official: u32,
+    compatible: u32,
+    id: [u8; 64],
+    name: [u8; 64],
+    region: [u8; 20],
+    version: [u8; 36],
+    address: [u8; 256],
+    data: [u8; 200],
+    data_size: u32,
+}
+
+#[repr(C)]
+pub struct InfinityRoomInfo {
+    size: u32,
+    max_players: u32,
+    players: u32,
+    hidden: u32,
+    name: *const c_char,
+    data: *const u8,
+    data_size: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityRoom {
+    size: u32,
+    state: u32,
+    me: u32,
+    peers: u32,
+    id: [u8; 64],
+    code: [u8; 16],
+    name: [u8; 64],
+    error: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityPeer {
+    size: u32,
+    peer: u32,
+    relayed: u32,
+    ping_ms: u32,
+    name: [u8; 32],
+    id: [u8; 64],
+    ip: [u8; 4],
+    port: u16,
+    zero: u16,
+}
+
+/// A struct the game gets: plain numbers and texts, with its size first.
+///
+/// # Safety
+/// `repr(C)`, its first field the `u32` size, and all zeros is a good value of it.
+unsafe trait Given: Copy {
+    fn empty() -> Self {
+        // SAFETY: what the trait asks for.
+        unsafe { std::mem::zeroed() }
+    }
+}
+// SAFETY: numbers and arrays of numbers, the size first.
+unsafe impl Given for InfinityEvent {}
+// SAFETY: as above.
+unsafe impl Given for InfinityAccount {}
+// SAFETY: as above.
+unsafe impl Given for InfinityListing {}
+// SAFETY: as above.
+unsafe impl Given for InfinityRoom {}
+// SAFETY: as above.
+unsafe impl Given for InfinityPeer {}
+
+/// The size the game gave its struct: at least version 1's. None: it is not one of ours.
+unsafe fn size_of_theirs<T>(p: *const T) -> Option<usize> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: every struct of the header starts with its size.
+    let size = unsafe { p.cast::<u32>().read_unaligned() } as usize;
+    (size >= std::mem::size_of::<T>() && size < 1 << 20).then_some(size)
+}
+
+/// Writes a struct where the game wants it. A game built with a later header has a longer one: the rest stays as it is.
+unsafe fn give<T: Given>(out: *mut u8, mut value: T, size: usize) {
+    // SAFETY: the caller gave `size` bytes, at least as many as `T` has; the size is the first field of `value`.
+    unsafe {
+        (&raw mut value).cast::<u32>().write(size as u32);
+        std::ptr::copy_nonoverlapping((&raw const value).cast::<u8>(), out, std::mem::size_of::<T>());
+    }
+}
+
+unsafe fn give_one<T: Given>(out: *mut T, value: impl FnOnce() -> T) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(size) = size_of_theirs(out) else { return code::ARGUMENT };
+        give(out.cast(), value(), size);
+    }
+    code::OK
+}
+
+/// Fills a list. The first one's size is the size of each.
+unsafe fn give_all<T: Given>(out: *mut T, cap: u32, all: Vec<T>) -> c_int {
+    let count = all.len() as c_int;
+    if cap > 0 && !out.is_null() {
+        // SAFETY: the game gave room for `cap` structs of that size.
+        unsafe {
+            let Some(size) = size_of_theirs(out) else { return code::ARGUMENT };
+            for (n, value) in all.into_iter().take(cap as usize).enumerate() {
+                give(out.cast::<u8>().add(n * size), value, size);
+            }
+        }
+    }
+    count
+}
+
+/// Text as a C array holds it: cut between characters when it is too long, and with a zero at the end.
+fn text<const N: usize>(s: &str) -> [u8; N] {
+    let mut out = [0; N];
+    let mut n = s.len().min(N - 1);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    out[..n].copy_from_slice(&s.as_bytes()[..n]);
+    out
+}
+
+unsafe fn read<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: the game's texts end with a zero, and stay for the call.
+    unsafe { CStr::from_ptr(p) }.to_str().ok()
+}
+
+unsafe fn bytes<'a>(p: *const c_void, length: u32) -> Option<&'a [u8]> {
+    match (p.is_null(), length) {
+        (_, 0) => Some(&[]),
+        (true, _) => None,
+        // SAFETY: the game says there are this many.
+        _ => Some(unsafe { std::slice::from_raw_parts(p.cast(), length as usize) }),
+    }
+}
+
+/// Runs a function of the game's asking. Whatever goes wrong in here never takes the game down.
+unsafe fn with<R>(inf: *const Infinity, wrong: R, what: impl FnOnce(&Infinity) -> R) -> R {
+    if inf.is_null() {
+        return wrong;
+    }
+    // SAFETY: from infinity_open, and not closed yet.
+    let inf = unsafe { &*inf };
+    catch_unwind(AssertUnwindSafe(|| what(inf))).unwrap_or(wrong)
+}
+
+/// The game's own pointer for its log.
+struct User(*mut c_void);
+// SAFETY: the header says the log is called from any thread.
+unsafe impl Send for User {}
+// SAFETY: as above.
+unsafe impl Sync for User {}
+
+impl User {
+    fn get(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn infinity_version() -> u32 {
+    VERSION
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut *mut Infinity) -> c_int {
+    if out.is_null() {
+        return code::ARGUMENT;
+    }
+    // SAFETY: a place for a pointer; the config is checked by its size, and its texts by `read`.
+    unsafe {
+        out.write(std::ptr::null_mut());
+        if size_of_theirs(config).is_none() {
+            return code::ARGUMENT;
+        }
+        let c = &*config;
+        let (Some(game), Some(version)) = (read(c.game), read(c.version)) else { return code::ARGUMENT };
+        // What infinity-dev and the Launcher set for the games they start.
+        let or = |given: Option<&str>, var: &str, usual: &str| {
+            let set = || std::env::var(var).ok().filter(|v| !v.is_empty());
+            given.filter(|g| !g.is_empty()).map(String::from).or_else(set).unwrap_or_else(|| usual.into())
+        };
+        let log = c.log.map_or_else(Log::default, |log| {
+            let user = User(c.user);
+            Log::new(move |line| {
+                if let Ok(line) = CString::new(line.replace('\0', " ")) {
+                    log(user.get(), line.as_ptr());
+                }
+            })
+        });
+        let settings = Settings {
+            game: game.into(),
+            version: version.into(),
+            folder: read(c.data_folder).unwrap_or(".").into(),
+            identity: or(read(c.identity), "INFINITY_IDENTITY", IDENTITY),
+            beholder: or(read(c.beholder), "INFINITY_BEHOLDER", BEHOLDER),
+            accounts: None,
+            force_relay: std::env::var("INFINITY_FORCE_RELAY").is_ok_and(|v| v == "1"),
+            log,
+        };
+        let Ok(Some(inf)) = catch_unwind(AssertUnwindSafe(|| Infinity::open(settings))) else { return code::ARGUMENT };
+        out.write(Box::into_raw(Box::new(inf)));
+    }
+    code::OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_close(inf: *mut Infinity) {
+    if !inf.is_null() {
+        // SAFETY: from infinity_open, and closed once.
+        let inf = unsafe { Box::from_raw(inf) };
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(inf)));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_poll(inf: *const Infinity, out: *mut InfinityEvent) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(size) = size_of_theirs(out) else { return 0 };
+        let Some(told) = with(inf, None, Infinity::poll) else { return 0 };
+        let mut e = InfinityEvent::empty();
+        match told {
+            Told::Account => e.kind = EV_ACCOUNT,
+            Told::Room(Event::Listings { error, text: t }) => {
+                (e.kind, e.error, e.text) = (EV_LISTINGS, error, text(&t))
+            }
+            Told::Room(Event::Room { error, text: t }) => (e.kind, e.error, e.text) = (EV_ROOM, error, text(&t)),
+            Told::Room(Event::Joined { peer, name }) => (e.kind, e.peer, e.name) = (EV_PEER_JOINED, peer, text(&name)),
+            Told::Room(Event::Left { peer, name, text: t }) => {
+                (e.kind, e.peer, e.name, e.text) = (EV_PEER_LEFT, peer, text(&name), text(&t));
+            }
+            Told::Room(Event::Pass { server, error, .. }) => {
+                (e.kind, e.error, e.text) = (EV_PASS, error, text(&server))
+            }
+        }
+        give(out.cast(), e, size);
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_account(inf: *const Infinity, out: *mut InfinityAccount) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            let me = i.me();
+            give_one(out, || InfinityAccount {
+                state: match me.sign {
+                    Sign::Out => 0,
+                    Sign::In => 3,
+                    Sign::Held => 4,
+                },
+                online: me.online.into(),
+                name: text(&me.name),
+                id: text(&me.id),
+                message: text(&me.message),
+                ..InfinityAccount::empty()
+            })
+        })
+    }
+}
+
+/// Signing in is the Launcher's for now, and this says so.
+#[unsafe(no_mangle)]
+pub extern "C" fn infinity_sign_in(_: *const Infinity) -> c_int {
+    code::REFUSED
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn infinity_sign_in_name(_: *const Infinity, _: *const c_char) -> c_int {
+    code::REFUSED
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_browse(inf: *const Infinity) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            i.with(|r, now| r.browse(now));
+            code::WAIT
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_listings(inf: *const Infinity, out: *mut InfinityListing, cap: u32) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            let all = i.with(|r, _| {
+                let one = |l: &&crate::listing::Listing| {
+                    let mut o = InfinityListing {
+                        players: l.players,
+                        max_players: l.max,
+                        compatible: (l.version == r.version()).into(),
+                        id: text(&l.id),
+                        name: text(&l.name),
+                        region: text(&l.region),
+                        version: text(&l.version),
+                        ..InfinityListing::empty()
+                    };
+                    match &l.kind {
+                        Kind::Room { data, .. } => {
+                            (o.kind, o.data_size) = (1, data.len() as u32);
+                            o.data[..data.len()].copy_from_slice(data);
+                        }
+                        Kind::Server { address, official } => {
+                            (o.kind, o.official, o.address) = (2, (*official).into(), text(address));
+                        }
+                    }
+                    o
+                };
+                r.listings().iter().map(one).collect()
+            });
+            give_all(out, cap, all)
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_host(inf: *const Infinity, info: *const InfinityRoomInfo) -> c_int {
+    // SAFETY: passed on; the info is checked by its size.
+    unsafe {
+        if size_of_theirs(info).is_none() {
+            return code::ARGUMENT;
+        }
+        let i = &*info;
+        let Some(data) = bytes(i.data.cast(), i.data_size) else { return code::ARGUMENT };
+        let info = Info {
+            name: read(i.name).unwrap_or_default().into(),
+            max: i.max_players,
+            players: i.players,
+            hidden: i.hidden != 0,
+            data: data.to_vec(),
+        };
+        with(inf, code::ARGUMENT, |i| match i.need_socket() {
+            code::OK => i.with(|r, now| r.host(info, now)),
+            e => e,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_join(inf: *const Infinity, id_or_code: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(want) = read(id_or_code) else { return code::ARGUMENT };
+        with(inf, code::ARGUMENT, |i| match i.need_socket() {
+            code::OK => i.with(|r, now| r.join(want, now)),
+            e => e,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_leave(inf: *const Infinity) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            i.with(|r, now| r.leave(now));
+            code::OK
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_room(inf: *const Infinity, out: *mut InfinityRoom) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            let room = i.with(|r, _| r.room());
+            give_one(out, || InfinityRoom {
+                size: 0,
+                state: match room.stage {
+                    Stage::None => 0,
+                    Stage::Opening => 1,
+                    Stage::Hosting => 2,
+                    Stage::Joining => 3,
+                    Stage::Joined => 4,
+                },
+                me: room.me,
+                peers: room.peers,
+                id: text(&room.id),
+                code: text(&room.code),
+                name: text(&room.name),
+                error: room.error,
+            })
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_peers(inf: *const Infinity, out: *mut InfinityPeer, cap: u32) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            let one = |p: crate::rooms::Peer| InfinityPeer {
+                size: 0,
+                peer: p.peer,
+                relayed: p.relayed.into(),
+                ping_ms: p.ping,
+                name: text(&p.name),
+                id: text(&p.id),
+                ip: p.address.ip().octets(),
+                port: p.address.port(),
+                zero: 0,
+            };
+            let all = i.with(|r, _| r.peers()).into_iter().map(one).collect();
+            give_all(out, cap, all)
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_kick(inf: *const Infinity, peer: u32) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with(inf, code::ARGUMENT, |i| i.with(|r, now| r.kick(peer, now))) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_send(inf: *const Infinity, peer: u32, data: *const c_void, length: u32) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(data) = bytes(data, length) else { return code::ARGUMENT };
+        with(inf, code::ARGUMENT, |i| i.with(|r, _| r.send(peer, data)))
+    }
+}
+
+/// Copies a datagram for the game: its length, or None when it does not fit.
+unsafe fn copy(data: &[u8], out: *mut c_void, cap: u32) -> Option<u32> {
+    if out.is_null() || data.len() > cap as usize {
+        return None;
+    }
+    // SAFETY: the game gave `cap` bytes.
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out.cast(), data.len()) };
+    Some(data.len() as u32)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_receive(inf: *const Infinity, peer: *mut u32, out: *mut c_void, cap: u32) -> c_int {
+    // SAFETY: passed on; the peer's place may be none.
+    unsafe {
+        with(inf, 0, |i| {
+            loop {
+                let Some((from, data)) = i.with(|r, _| r.receive()) else { return 0 };
+                // An empty one would read as none at all; one that does not fit is of no use to the game either.
+                if let Some(n) = copy(&data, out, cap).filter(|n| *n > 0) {
+                    if !peer.is_null() {
+                        peer.write(from);
+                    }
+                    return n as c_int;
+                }
+            }
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_use_socket(inf: *const Infinity, port: u16) -> c_int {
+    // SAFETY: passed on.
+    unsafe { with(inf, code::ARGUMENT, |i| i.use_socket(port)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_inbound(
+    inf: *const Infinity,
+    data: *const c_void,
+    length: u32,
+    ip: *mut u8,
+    port: *mut u16,
+    out: *mut c_void,
+    cap: u32,
+    out_length: *mut u32,
+) -> c_int {
+    // SAFETY: passed on; the header asks for all of these.
+    unsafe {
+        let Some(data) = bytes(data, length) else { return 0 };
+        if ip.is_null() || port.is_null() || out_length.is_null() {
+            return 0;
+        }
+        let from = SocketAddrV4::new(ip.cast::<[u8; 4]>().read().into(), port.read_unaligned());
+        with(inf, 0, |i| match i.inbound(data, from) {
+            Came::Theirs => 0,
+            Came::Taken => 1,
+            Came::Game(peer, d) => {
+                let Some(n) = copy(&d, out, cap) else { return 1 };
+                let at = i.address_of(peer);
+                ip.cast::<[u8; 4]>().write(at.ip().octets());
+                port.write_unaligned(at.port());
+                out_length.write_unaligned(n);
+                2
+            }
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_outbound(
+    inf: *const Infinity,
+    data: *const c_void,
+    length: u32,
+    ip: *const u8,
+    port: u16,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(data) = bytes(data, length).filter(|_| !ip.is_null()) else { return 0 };
+        let to = SocketAddrV4::new(ip.cast::<[u8; 4]>().read().into(), port);
+        with(inf, 0, |i| i.outbound(data, to).into())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_next(
+    inf: *const Infinity,
+    out: *mut c_void,
+    cap: u32,
+    ip: *mut u8,
+    port: *mut u16,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        if ip.is_null() || port.is_null() {
+            return 0;
+        }
+        with(inf, 0, |i| {
+            loop {
+                let Some((data, to)) = i.next() else { return 0 };
+                if let Some(n) = copy(&data, out, cap) {
+                    ip.cast::<[u8; 4]>().write(to.ip().octets());
+                    port.write_unaligned(to.port());
+                    return n as c_int;
+                }
+            }
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_server_pass(
+    inf: *const Infinity,
+    address: *const c_char,
+    out: *mut c_char,
+    cap: u32,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(address) = read(address).map(|a| a.trim_end_matches('/')) else { return code::ARGUMENT };
+        // A place of our own making is not a server: nobody asks for a room's pass this way.
+        if out.is_null() || !address.contains("://") || address.len() > 200 || address.ends_with(".invalid") {
+            return code::ARGUMENT;
+        }
+        with(inf, code::ARGUMENT, |i| match i.with(|r, now| r.server_pass(address, now)) {
+            Got::Wait => code::WAIT,
+            Got::Failed(e, _) => e,
+            Got::Pass(p) => match copy(&[p.as_bytes(), &[0]].concat(), out.cast(), cap) {
+                Some(_) => code::OK,
+                None => code::ARGUMENT,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts_are_cut_between_characters() {
+        assert_eq!(&text::<4>("abcdef"), b"abc\0");
+        assert_eq!(&text::<5>("ab\u{20ac}"), b"ab\0\0\0", "the euro sign takes three");
+        assert_eq!(&text::<6>("ab\u{20ac}"), b"ab\xe2\x82\xac\0");
+    }
+
+    #[test]
+    fn lists_go_by_the_game_s_own_size() {
+        // A game built with a later header, whose peers are 8 bytes longer.
+        let each = std::mem::size_of::<InfinityPeer>() + 8;
+        let mut room = vec![0xAAu8; each * 2];
+        room[..4].copy_from_slice(&(each as u32).to_ne_bytes());
+        let peer = |peer| InfinityPeer { peer, ..InfinityPeer::empty() };
+        // SAFETY: room for two of that size.
+        let n = unsafe { give_all(room.as_mut_ptr().cast::<InfinityPeer>(), 2, vec![peer(5), peer(6), peer(7)]) };
+        assert_eq!(n, 3, "how many there are, not how many fit");
+        let at = |n: usize| u32::from_ne_bytes(room[n..n + 4].try_into().unwrap());
+        assert_eq!((at(0), at(4), at(each), at(each + 4)), (each as u32, 5, each as u32, 6));
+        assert!(room[each - 8..each].iter().all(|b| *b == 0xAA), "what we do not know stays as it was");
+        // An older or broken size is refused, and nothing is written.
+        room[..4].copy_from_slice(&8u32.to_ne_bytes());
+        // SAFETY: as above.
+        assert_eq!(unsafe { give_all(room.as_mut_ptr().cast::<InfinityPeer>(), 2, vec![peer(9)]) }, code::ARGUMENT);
+    }
+
+    /// A C compiler reads the header, and finds every struct and field where this file has it.
+    #[test]
+    fn the_header_says_the_same() {
+        macro_rules! same {
+            ($($t:ident { $($f:ident),* })*) => {{
+                let mut c = String::from("#include <stddef.h>\n#include \"infinity.h\"\n");
+                $(
+                    c += &format!("_Static_assert(sizeof({0}) == {1}, \"{0}\");\n", stringify!($t), std::mem::size_of::<$t>());
+                    $(c += &format!("_Static_assert(offsetof({0}, {1}) == {2}, \"{0}.{1}\");\n", stringify!($t), stringify!($f), std::mem::offset_of!($t, $f));)*
+                )*
+                c
+            }};
+        }
+        let c = same! {
+            InfinityConfig { size, flags, game, version, data_folder, identity, beholder, log, user }
+            InfinityEvent { size, kind, error, peer, id, name, text }
+            InfinityAccount { size, state, online, name, id, avatar_url, code, url, message }
+            InfinityListing { size, kind, players, max_players, official, compatible, id, name, region, version, address, data, data_size }
+            InfinityRoomInfo { size, max_players, players, hidden, name, data, data_size }
+            InfinityRoom { size, state, me, peers, id, code, name, error }
+            InfinityPeer { size, peer, relayed, ping_ms, name, id, ip, port, zero }
+        };
+        let mut numbers = String::new();
+        for (name, value) in [
+            ("INFINITY_VERSION", VERSION as i32),
+            ("INFINITY_MAX_PACKET", crate::rooms::PACKET as i32),
+            ("INFINITY_WAIT", code::WAIT),
+            ("INFINITY_E_ARGUMENT", code::ARGUMENT),
+            ("INFINITY_E_SIGNED_OUT", code::SIGNED_OUT),
+            ("INFINITY_E_OFFLINE", code::OFFLINE),
+            ("INFINITY_E_REFUSED", code::REFUSED),
+            ("INFINITY_E_VERSION", code::VERSION),
+            ("INFINITY_E_FULL", code::FULL),
+            ("INFINITY_E_GONE", code::GONE),
+            ("INFINITY_E_UNREACHABLE", code::UNREACHABLE),
+            ("INFINITY_EV_ACCOUNT", EV_ACCOUNT as i32),
+            ("INFINITY_EV_LISTINGS", EV_LISTINGS as i32),
+            ("INFINITY_EV_ROOM", EV_ROOM as i32),
+            ("INFINITY_EV_PEER_JOINED", EV_PEER_JOINED as i32),
+            ("INFINITY_EV_PEER_LEFT", EV_PEER_LEFT as i32),
+            ("INFINITY_EV_PASS", EV_PASS as i32),
+        ] {
+            numbers += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
+        }
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-header-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("same.c"), c + &numbers).unwrap();
+        let target = if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" };
+        let built = cc::Build::new()
+            .cargo_metadata(false)
+            .opt_level(0)
+            .host(target)
+            .target(target)
+            .std("c11")
+            .include(concat!(env!("CARGO_MANIFEST_DIR"), "/../../include"))
+            .out_dir(&dir)
+            .file(dir.join("same.c"))
+            .try_compile("same");
+        std::fs::remove_dir_all(&dir).unwrap();
+        built.unwrap();
+    }
+
+    #[test]
+    fn nothing_given_is_no_crash() {
+        let none = std::ptr::null_mut::<Infinity>();
+        // SAFETY: every function checks for these.
+        unsafe {
+            assert_eq!(infinity_open(std::ptr::null(), std::ptr::null_mut()), code::ARGUMENT);
+            let mut out = none;
+            assert_eq!(infinity_open(std::ptr::null(), &mut out), code::ARGUMENT);
+            infinity_close(none);
+            assert_eq!(infinity_poll(none, std::ptr::null_mut()), 0);
+            assert_eq!(infinity_join(none, c"x".as_ptr()), code::ARGUMENT);
+            assert_eq!(infinity_send(none, 0, std::ptr::null(), 5), code::ARGUMENT);
+            assert_eq!(infinity_receive(none, std::ptr::null_mut(), std::ptr::null_mut(), 0), 0);
+        }
+    }
+}

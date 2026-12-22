@@ -24,7 +24,8 @@ int main(int argc, char **argv) {
             if (e.kind == INFINITY_EV_ACCOUNT) {
                 InfinityAccount me = {.size = sizeof me};
                 infinity_account(inf, &me);
-                if (me.state == INFINITY_SIGNED_OUT) infinity_sign_in(inf);
+                if (me.state == INFINITY_SIGNED_OUT && infinity_sign_in(inf) < 0)
+                    printf("Sign in with the Infinity Launcher first.\n");
                 if (me.state == INFINITY_SIGN_IN_OPEN) printf("Open %s and check it shows %s\n", me.url, me.code);
                 if (me.state == INFINITY_CHOOSE_NAME) infinity_sign_in_name(inf, me.name);
                 if (me.state == INFINITY_ACCOUNT_HELD) printf("%s\n", me.message);

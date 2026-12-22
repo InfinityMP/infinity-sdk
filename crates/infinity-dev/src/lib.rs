@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A whole Infinity on this computer: the network's own Identity service, Beholder and relay, with made-up players who
+//! are signed in already. Everything listens on this computer alone, is kept in memory, and is gone when it stops.
+
+use axum::Router;
+use beholder_core::http::{AppState, Relay};
+use ed25519_dalek::SigningKey;
+use identity::http::{Accounts, NoSeats};
+use identity::provider::Provider;
+use identity::registry::Registry;
+use identity::token::Issuer;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::{TcpListener, UdpSocket};
+
+/// What a work built on the network's servers shows.
+pub const ATTRIBUTION: &str =
+    "Built on NobodyPlaysLonelyNow by anarqz, https://github.com/InfinityMP/NobodyPlaysLonelyNow";
+
+/// The players there are, unless others are asked for.
+pub const PLAYERS: [&str; 4] = ["Ann", "Bob", "Cid", "Dan"];
+/// Every made-up player's PIN. It is worth nothing anywhere else.
+const PIN: &str = "246810";
+
+/// Where it listens. 0: wherever there is room.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ports {
+    pub identity: u16,
+    pub beholder: u16,
+    pub relay: u16,
+}
+
+impl Ports {
+    /// The usual ones, so that `infinity-dev play` finds the network without being told.
+    pub const USUAL: Ports = Ports { identity: 7461, beholder: 7462, relay: 7463 };
+}
+
+pub struct Network {
+    pub identity: String,
+    pub beholder: String,
+    folder: PathBuf,
+}
+
+/// Where a player's account file is, in the network's folder.
+pub fn accounts(folder: &Path, player: &str) -> PathBuf {
+    folder.join(player.to_ascii_lowercase())
+}
+
+fn err(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
+    move |e| format!("{what}: {e}")
+}
+
+fn key() -> [u8; 32] {
+    let mut seed = [0; 32];
+    getrandom::fill(&mut seed).expect("the system gives random numbers");
+    seed
+}
+
+async fn listen(port: u16) -> Result<(TcpListener, String), String> {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(err(&format!("port {port}")))?;
+    let at = format!("http://{}", l.local_addr().map_err(err("the port"))?);
+    Ok((l, at))
+}
+
+fn serve(l: TcpListener, app: Router) {
+    tokio::spawn(async move { axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await });
+}
+
+/// Two neighbouring ports for each relay session, from here on: a stretch that is free now.
+fn session_ports() -> Result<(u16, u16), String> {
+    let free = |from: u16| (from..from + 16).all(|p| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, p)).is_ok());
+    (0..40)
+        .map(|n| 47_000 + n * 16)
+        .find(|f| free(*f))
+        .map(|f| (f, f + 15))
+        .ok_or_else(|| "no free ports for the relay".into())
+}
+
+impl Network {
+    /// Starts it for the game with this id. The players' account files go into `folder`, one folder for each.
+    pub async fn start(game: &str, players: &[String], folder: &Path, ports: Ports) -> Result<Network, String> {
+        let registry = Registry::open(None, &[], 365).map_err(|e| e.to_string())?;
+        let clock = identity::http::system_clock();
+        for name in players {
+            registry
+                .register_with(name, Some(PIN), clock() / 1000, false)
+                .map_err(|e| format!("player {name}: {e}"))?;
+        }
+        let (listener, identity) = listen(ports.identity).await?;
+        for name in players {
+            infinity::account::write_test_store(&accounts(folder, name), &identity, name, PIN);
+        }
+        let issuer = Issuer::new(identity.clone(), "dev", SigningKey::from_bytes(&key()), 600);
+        let accounts = Accounts::new(registry, None, clock, Arc::new(NoSeats));
+        serve(listener, identity::provider::router(Provider::new(accounts, issuer, "infinity-dev")));
+
+        let passes = SigningKey::from_bytes(&key());
+        let control = UdpSocket::bind((Ipv4Addr::LOCALHOST, ports.relay)).await.map_err(err("the relay"))?;
+        let at = control.local_addr().map_err(err("the relay"))?;
+        let config = beholder_relay::Config::new(at, session_ports()?, passes.verifying_key());
+        tokio::spawn(beholder_relay::run(config, control));
+
+        let kind = format!("[[game]]\nid = \"{game}\"\ntitle = \"{game}\"\nkind = \"room\"\n");
+        let games = beholder::games_from_toml(&kind).map_err(|e| format!("the game's id {game:?}: {e}"))?;
+        let relay = Relay { addr: at.to_string(), key: passes };
+        let state = AppState::new(games, false, beholder_core::http::system_clock()).with_relay(relay);
+        let (listener, beholder) = listen(ports.beholder).await?;
+        serve(listener, beholder_core::http::router(state.clone()));
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let now = state.now();
+                state.dir().sweep(now);
+            }
+        });
+        Ok(Network { identity, beholder, folder: folder.into() })
+    }
+
+    /// What the SDK is opened with to be this player.
+    pub fn settings(&self, game: &str, player: &str, data: &Path) -> infinity::run::Settings {
+        infinity::run::Settings {
+            game: game.into(),
+            version: "1.0.0".into(),
+            folder: data.into(),
+            identity: self.identity.clone(),
+            beholder: self.beholder.clone(),
+            accounts: Some(accounts(&self.folder, player)),
+            ..Default::default()
+        }
+    }
+}
+
+/// The address of a service on this computer, when something answers there.
+pub fn answers(port: u16) -> Option<String> {
+    let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    std::net::TcpStream::connect_timeout(&at.into(), Duration::from_secs(1)).ok().map(|_| format!("http://{at}"))
+}
