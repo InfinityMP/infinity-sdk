@@ -34,8 +34,8 @@ extern "C" {
 
 enum { NETPLAY_ROOMS = 1, NETPLAY_SERVER = 2 }; /* NetplayGame.shape */
 
-/* Where a datagram goes or comes from, as the game sees it. A provider makes up one address per player, and the game
- * uses it like any other. */
+/* Where a datagram goes or comes from, as the game sees it. A provider makes up one address per player, which stays the
+ * same, and the game uses it like any other. Its port means nothing. */
 typedef struct NetplayAddress {
     uint8_t ip[4]; /* in written order: 192, 168, 1, 20 */
     uint16_t port;

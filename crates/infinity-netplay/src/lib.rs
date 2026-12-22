@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 /// The addresses of rooms that were found begin here. Players in a room have numbers below it.
 const FOUND: u32 = 1 << 16;
+/// Their port, which means nothing: an address is told before the game has its own, and must stay as it is.
+const PORT: u16 = 7000;
 /// Datagrams of the game's kept while the way into a room is made.
 const WAITING: usize = 64;
 /// A game that sent its host nothing for this long is not in the room any more.
@@ -93,13 +95,16 @@ struct Inside {
 struct State {
     /// None once it was stopped.
     inf: Option<Arc<Infinity>>,
-    port: u16,
+    /// The game has its socket, and said so.
+    started: bool,
     /// The searches the list is awaited for.
     searches: Vec<u32>,
     /// The rooms found so far, by number: their ids. And the other way round.
     rooms: HashMap<u32, String>,
     numbers: HashMap<String, u32>,
     inside: Option<Inside>,
+    /// The room of somebody else's that ended last, unless the game left it and fell silent.
+    ended: Option<(u32, Parting)>,
     /// The game's own room, as it last told of it; whether it was closed; and the players who left it.
     hosting: Option<Info>,
     closing: Option<Parting>,
@@ -120,6 +125,13 @@ impl State {
         self.rooms.insert(n, id.into());
         self.numbers.insert(id.into(), n);
         n
+    }
+
+    /// The game is in no room of somebody else's any more. What it still says to the last one is no way back in.
+    fn left_behind(&mut self) {
+        if let Some(i) = self.inside.take() {
+            self.ended = Some((i.number, Parting::new(true)));
+        }
     }
 
     fn show(&mut self, l: &listing::Listing) -> Shown {
@@ -156,7 +168,7 @@ fn c(text: &str) -> CString {
 }
 
 /// Hands the game's rooms to `f`, which must not keep them.
-fn as_rooms(all: &[Shown], port: u16, f: impl FnOnce(&[NetplayRoom])) {
+fn as_rooms(all: &[Shown], f: impl FnOnce(&[NetplayRoom])) {
     let names: Vec<CString> = all.iter().map(|r| c(&r.name)).collect();
     let one = |(r, name): (&Shown, &CString)| NetplayRoom {
         size: size_of::<NetplayRoom>() as u32,
@@ -166,7 +178,7 @@ fn as_rooms(all: &[Shown], port: u16, f: impl FnOnce(&[NetplayRoom])) {
         name: name.as_ptr(),
         data: r.data.as_ptr(),
         data_size: r.data.len() as u32,
-        host: address(stand_in(r.number, port)),
+        host: address(stand_in(r.number, PORT)),
     };
     f(&all.iter().zip(&names).map(one).collect::<Vec<_>>());
 }
@@ -190,21 +202,21 @@ impl Provider {
         }
     }
 
-    fn tell(&self, all: Vec<Tell>, port: u16) {
+    fn tell(&self, all: Vec<Tell>) {
         let g = &self.game.0;
         for t in all {
             // SAFETY: the game's functions, with what lives until they return.
             unsafe {
                 match t {
                     Tell::Player => g.player_changed.iter().for_each(|f| f(g.ctx)),
-                    Tell::Found(request, rooms) => as_rooms(&rooms, port, |r| {
+                    Tell::Found(request, rooms) => as_rooms(&rooms, |r| {
                         g.rooms_found.iter().for_each(|f| f(g.ctx, request, r.as_ptr(), r.len() as u32));
                     }),
                     Tell::JoinRoom(room) => {
-                        as_rooms(&[room], port, |r| g.join_room.iter().for_each(|f| f(g.ctx, r.as_ptr())));
+                        as_rooms(&[room], |r| g.join_room.iter().for_each(|f| f(g.ctx, r.as_ptr())));
                     }
                     Tell::JoinFailed(number, why) => {
-                        g.join_failed.iter().for_each(|f| f(g.ctx, address(stand_in(number, port)), why));
+                        g.join_failed.iter().for_each(|f| f(g.ctx, address(stand_in(number, PORT)), why));
                     }
                     Tell::JoinServer(at) => {
                         let at = c(&at);
@@ -219,7 +231,7 @@ impl Provider {
         let mut s = self.lock();
         let Some(inf) = s.inf.clone() else { return };
         if port != 0 && inf.use_socket(port) == code::OK {
-            s.port = port;
+            s.started = true;
         }
     }
 
@@ -252,6 +264,7 @@ impl Provider {
                     tell.push(Tell::JoinServer(at));
                 }
                 Told::Play(room) => {
+                    self.log.line(&format!("to room {room}, which the player chose outside the game"));
                     s.chosen = Some(room);
                     inf.with(|r, now| r.browse(now));
                 }
@@ -271,9 +284,8 @@ impl Provider {
         }
         self.part(&mut s, &inf);
 
-        let port = s.port;
         drop(s);
-        self.tell(tell, port);
+        self.tell(tell);
         self.flush(&inf);
     }
 
@@ -335,7 +347,7 @@ impl Provider {
                 if i.parting.is_none() {
                     tell.push(Tell::JoinFailed(i.number, why(error)));
                 }
-                s.inside = None;
+                s.left_behind();
             }
             _ => {}
         }
@@ -365,7 +377,7 @@ impl Provider {
         let closed = s.hosting.is_some() && room.is_none();
         s.hosting = room;
         if s.hosting.is_some() {
-            s.inside = None;
+            s.left_behind();
             if s.closing.take().is_some() {
                 // Another room: nobody of the last one is in it.
                 inf.with(|r, now| r.leave(now));
@@ -389,7 +401,7 @@ impl Provider {
     pub fn search(&self, request: u32) -> bool {
         let mut s = self.lock();
         let Some(inf) = s.inf.clone() else { return false };
-        if s.port == 0 || inf.looked() && inf.me().sign != Sign::In {
+        if !s.started || inf.looked() && inf.me().sign != Sign::In {
             return false;
         }
         s.searches.push(request);
@@ -450,7 +462,7 @@ impl Provider {
     fn address_of(&self, peer: u32) -> NetplayAddress {
         let s = self.lock();
         let number = s.inside.as_ref().filter(|_| peer == HOST).map_or(peer, |i| i.number);
-        address(stand_in(number, s.port))
+        address(stand_in(number, PORT))
     }
 
     /// False: a real address, and the game sends it itself.
@@ -479,9 +491,15 @@ impl Provider {
             }
             return;
         }
+        if let Some((_, p)) = s.ended.as_mut().filter(|e| e.0 == number && e.1.over().is_none()) {
+            p.spoke = Instant::now();
+            return;
+        }
         let Some(id) = s.rooms.get(&number) else { return };
+        let answer = inf.with(|r, now| r.join(id, now));
         (s.hosting, s.closing) = (None, None);
-        match inf.with(|r, now| r.join(id, now)) {
+        s.left_behind();
+        match answer {
             code::OK => {
                 let waiting = vec![data.to_vec()];
                 s.inside = Some(Inside { number, joined: false, waiting, spoke: Instant::now(), parting: None });

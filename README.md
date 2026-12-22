@@ -70,7 +70,7 @@ infinity-dev play Bob ./game join target/debug/libinfinity_netplay.so
 A launcher sets two variables for the games it starts: `NETPLAY_PROVIDER` names the plugin, and `INFINITY_PLAY`, when the
 player chose one there, the room's code or the server's address to go straight to.
 
-`cargo test -p infinity` checks the library, and `cargo test -p infinity-dev` has real players meet on that network.
+`cargo test --workspace` checks the library, and has real players and games meet on that network.
 
 ## Licence
 

@@ -13,15 +13,24 @@ use std::time::{Duration, Instant};
 
 const GAME: &str = "testgame";
 
-fn network() -> &'static Network {
-    static ONE: OnceLock<(tokio::runtime::Runtime, Network)> = OnceLock::new();
+/// Where this player plays. A Beholder lists four rooms per address and game, and the tests run side by side: those of
+/// players 9 and up have a network of their own.
+fn network(player: usize) -> &'static Network {
+    static TWO: [OnceLock<(tokio::runtime::Runtime, Network)>; 2] = [OnceLock::new(), OnceLock::new()];
+    let which = usize::from(player >= 9);
     let start = || {
         let run = tokio::runtime::Runtime::new().unwrap();
         let players: Vec<String> = (0..12).map(|n| format!("Gamer-{n}")).collect();
-        let network = run.block_on(Network::start(GAME, &players, &folder("netplay"), Ports::default())).unwrap();
+        let folder = folder(&format!("netplay-{which}"));
+        let network = run.block_on(Network::start(GAME, &players, &folder, Ports::default())).unwrap();
         (run, network)
     };
-    &ONE.get_or_init(start).1
+    &TWO[which].get_or_init(start).1
+}
+
+fn settings(player: usize) -> Settings {
+    let name = format!("Gamer-{player}");
+    network(player).settings(GAME, &name, &folder(&name))
 }
 
 fn folder(name: &str) -> PathBuf {
@@ -113,15 +122,15 @@ fn empty<T>(size: impl FnOnce(&mut T)) -> T {
 
 impl Game {
     fn new(n: usize) -> Game {
-        let g = Game::with(network().settings(GAME, &format!("Gamer-{n}"), &folder(&format!("Gamer-{n}"))));
+        let g = Game::with(settings(n));
         g.until("told of the sign-in", |g| g.player().is_some() && g.inner.heard.lock().unwrap().changed > 0);
         g
     }
 
-    fn with(settings: Settings) -> Game {
+    /// One whose network is not there yet.
+    fn without_network(settings: Settings) -> Game {
         let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
         socket.set_nonblocking(true).unwrap();
-        let port = socket.local_addr().unwrap().port();
         let inner: &'static Inner = Box::leak(Box::new(Inner { socket, heard: Mutex::default() }));
         let table = NetplayGame {
             size: size_of::<NetplayGame>() as u32,
@@ -142,8 +151,17 @@ impl Game {
             scores_found: None,
         };
         let net = infinity_netplay::provider(table, settings).unwrap();
-        unsafe { net.start.unwrap()(net.user, port) };
         Game { inner, net }
+    }
+
+    fn with(settings: Settings) -> Game {
+        let g = Game::without_network(settings);
+        g.start();
+        g
+    }
+
+    fn start(&self) {
+        unsafe { self.net.start.unwrap()(self.net.user, self.inner.socket.local_addr().unwrap().port()) };
     }
 
     /// A frame of the game: a datagram for it, if one came, and who it is from.
@@ -325,6 +343,23 @@ fn a_guest_comes_and_goes_and_is_put_out() {
         ann.frame();
         g.failed() == [(room.host, REFUSED)]
     });
+    // The game says goodbye there a few times more: that is no way back in. Once it was quiet, it may try again.
+    let refused = || ann.inner.heard.lock().unwrap().log.iter().filter(|l| l.contains("was not let in")).count();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        bob.send(b"bye", room.host);
+        ann.frame();
+        bob.frame();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!((refused(), bob.failed().len()), (0, 1));
+    std::thread::sleep(Duration::from_millis(1100));
+    bob.send(b"let me in", room.host);
+    bob.until("refused", |g| {
+        ann.frame();
+        g.failed().len() == 2
+    });
+    assert_eq!((refused(), bob.failed()[1]), (1, (room.host, REFUSED)));
 }
 
 #[test]
@@ -346,6 +381,25 @@ fn a_player_who_comes_straight_back_is_not_cut_off() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(bob.failed().is_empty());
+    // The player opens a room of their own. The game's late goodbye to the last one does not take them out of it.
+    bob.host("Bob's own", 1, false);
+    let own = |g: &Game| {
+        ann.frame();
+        bob.send(b"bye", room.host);
+        g.inner.heard.lock().unwrap().log.iter().filter(|l| l.contains("is open")).count() == 1
+    };
+    bob.until("open", own);
+    for _ in 0..60 {
+        bob.send(b"bye", room.host);
+        ann.frame();
+        bob.frame();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let entered = |g: &Game| g.inner.heard.lock().unwrap().log.iter().filter(|l| l.contains("'s room")).count();
+    assert_eq!(entered(&bob), 1);
+    // Back in Ann's, once that was quiet.
+    std::thread::sleep(Duration::from_millis(1100));
+    let at = meet(&ann, &bob, room.host);
     // The host's last words, as the room closes.
     ann.close();
     ann.send(b"closed", at);
@@ -365,10 +419,12 @@ fn a_room_chosen_outside_the_game_is_joined() {
         h.log.iter().find_map(|l| Some(l.strip_prefix("room ")?.strip_suffix(" is open")?.to_string()))
     };
     ann.until("open", |g| opened(g).is_some());
-    let mut s = network().settings(GAME, "Gamer-5", &folder("Gamer-5"));
+    let mut s = settings(5);
     s.play = opened(&ann);
-    let bob = Game::with(s);
+    // Many games open their socket only when the player goes online.
+    let bob = Game::without_network(s);
     bob.until("told to join", |g| g.inner.heard.lock().unwrap().join.is_some());
+    bob.start();
     let room = bob.inner.heard.lock().unwrap().join.take().unwrap();
     meet(&ann, &bob, room.host);
     assert!(room.name.is_empty() || room.data == b"map=3", "it is known, or it is not: {room:?}");
@@ -380,7 +436,7 @@ fn a_room_chosen_outside_the_game_is_joined() {
 
 #[test]
 fn a_game_that_is_quicker_than_the_sign_in_gets_in_too() {
-    let quick = |n: usize| Game::with(network().settings(GAME, &format!("Gamer-{n}"), &folder(&format!("Gamer-{n}"))));
+    let quick = |n: usize| Game::with(settings(n));
     let ann = quick(7);
     // Her name is there at once, for games that take it as they start; the id is not known yet.
     assert_eq!(ann.player(), Some(("Gamer-7".into(), String::new())));
@@ -394,7 +450,7 @@ fn a_game_that_is_quicker_than_the_sign_in_gets_in_too() {
 
 #[test]
 fn with_nobody_signed_in_the_game_is_as_it_was() {
-    let s = Settings { accounts: Some(folder("no gamer")), ..network().settings(GAME, "x", &folder("no gamer")) };
+    let s = Settings { accounts: Some(folder("no gamer")), ..network(0).settings(GAME, "x", &folder("no gamer")) };
     let g = Game::with(s);
     assert!(g.search(0));
     g.until("a search before that is known has an answer", |g| g.inner.heard.lock().unwrap().found == [(0, vec![])]);
@@ -420,7 +476,7 @@ fn with_nobody_signed_in_the_game_is_as_it_was() {
 
 #[test]
 fn a_server_gets_a_pass() {
-    let mut s = network().settings(GAME, "Gamer-6", &folder("Gamer-6"));
+    let mut s = settings(6);
     s.play = Some("https://play.example.net:7000".into());
     let g = Game::with(s);
     let ask = |g: &Game, address: *const c_char| {
