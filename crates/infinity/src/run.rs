@@ -9,7 +9,7 @@ use crate::http::{Http, Method, QUICK};
 use crate::rooms::{Came, Event, Now, Rooms, stand_in, stands_for};
 use crate::session::{Session, Trouble};
 use crate::token::{Player, SELF};
-use crate::{Log, code};
+use crate::{BEHOLDER, IDENTITY, Log, code};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use beholder_client::engine::{Done, IncomingJoin, Job, JoinAnswer, RelayPass, STUN_HOSTS};
@@ -45,7 +45,27 @@ pub struct Settings {
     pub accounts: Option<PathBuf>,
     /// To try the relay on one network.
     pub force_relay: bool,
+    /// What the player chose outside the game: a room's id or code, or a server's address.
+    pub play: Option<String>,
     pub log: Log,
+}
+
+impl Settings {
+    /// The usual ones, or those the Launcher and `infinity-dev` set for the games they start.
+    pub fn usual(game: &str, version: &str, folder: &Path, log: Log) -> Settings {
+        let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        Settings {
+            game: game.into(),
+            version: version.into(),
+            folder: folder.into(),
+            identity: set("INFINITY_IDENTITY").unwrap_or_else(|| IDENTITY.into()),
+            beholder: set("INFINITY_BEHOLDER").unwrap_or_else(|| BEHOLDER.into()),
+            accounts: None,
+            force_relay: set("INFINITY_FORCE_RELAY").as_deref() == Some("1"),
+            play: set("INFINITY_PLAY"),
+            log,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +91,8 @@ pub struct Me {
 pub enum Told {
     Account,
     Room(Event),
+    /// The player chose this outside the game: a room's id or code, or a server's address.
+    Play(String),
 }
 
 struct Core {
@@ -79,6 +101,8 @@ struct Core {
     /// The first look at the account is done.
     looked: bool,
     account_changed: bool,
+    /// Told once, when the player is signed in.
+    play: Option<String>,
     socket: Option<Arc<UdpSocket>>,
     /// The game has a socket of its own.
     theirs: bool,
@@ -159,8 +183,16 @@ impl Infinity {
         let (key, lock) = room_key(&s.folder, &s.log);
         let mut rooms = Rooms::new(s.log.clone(), &s.game, &s.version, &s.identity, key);
         rooms.force_relay(s.force_relay);
-        let me = Me::default();
-        let core = Core { rooms, me, looked: false, account_changed: false, socket: None, theirs: false, stop: false };
+        let core = Core {
+            rooms,
+            me: Me::default(),
+            looked: false,
+            account_changed: false,
+            play: s.play.clone(),
+            socket: None,
+            theirs: false,
+            stop: false,
+        };
         let shared = Arc::new(Shared {
             core: Mutex::new(core),
             identity: Condvar::new(),
@@ -201,10 +233,21 @@ impl Infinity {
         self.shared.lock().me.clone()
     }
 
+    /// Whether [`Infinity::me`] is known yet: it takes a moment after the start.
+    pub fn looked(&self) -> bool {
+        self.shared.lock().looked
+    }
+
     pub fn poll(&self) -> Option<Told> {
         let mut c = self.shared.lock();
         if std::mem::take(&mut c.account_changed) {
             return Some(Told::Account);
+        }
+        if c.me.sign == Sign::In
+            && c.me.online
+            && let Some(what) = c.play.take()
+        {
+            return Some(Told::Play(what));
         }
         c.rooms.next_event().map(Told::Room)
     }

@@ -194,6 +194,11 @@ impl Hello {
         &self.bytes
     }
 
+    /// Our number for the line, which the host's answer names.
+    pub fn number(&self) -> u32 {
+        self.me
+    }
+
     /// The host's answer: the line, or why it would not have us. None if this is not an answer to this hello.
     pub fn answer(&self, datagram: &[u8]) -> Option<Result<Line, Refusal>> {
         if u32_at(datagram, 1)? != self.me {

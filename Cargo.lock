@@ -918,8 +918,17 @@ dependencies = [
  "getrandom 0.3.4",
  "identity",
  "infinity",
+ "infinity-netplay",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "infinity-netplay"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "infinity",
 ]
 
 [[package]]

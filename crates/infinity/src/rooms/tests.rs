@@ -559,6 +559,53 @@ fn what_is_not_ours_is_left_to_the_game() {
 }
 
 #[test]
+fn a_hello_that_comes_before_beholder_s_word_is_not_the_game_s() {
+    let mut w = World::new(&["Ann", "Bob"]);
+    w.open(0, info(4));
+    let Place::Host(h) = &w.players[0].rooms.place else { panic!() };
+    let papers = Papers { build: [0; 32], token: "x".into() };
+    let ours = Hello::new(&h.key.public(), &papers).unwrap();
+    let another = Hello::new(&RoomKey::default().public(), &papers).unwrap();
+    let (now, stranger) = (w.now(0), "203.0.113.9:7000".parse().unwrap());
+    let rooms = &mut w.players[0].rooms;
+    assert_eq!(rooms.came(ours.bytes(), stranger, now), Came::Taken);
+    assert_eq!(rooms.came(another.bytes(), stranger, now), Came::Theirs, "for all we know it is the game's");
+    assert!(rooms.next_send().is_none(), "it is told nothing before Beholder's word");
+    // A flood of them is dropped, not looked at.
+    let n = (0..100).filter(|_| rooms.came(another.bytes(), stranger, now) == Came::Theirs).count();
+    assert!(n < 10, "{n}");
+}
+
+#[test]
+fn what_comes_late_on_a_line_is_not_the_game_s() {
+    let mut w = World::new(&["Ann", "Bob"]);
+    let code = w.open(0, info(4));
+    let stray = |w: &mut World, n: usize| {
+        // Everything that was on the wire, once more.
+        let (now, at) = (w.now(n), "203.0.113.9:7000".parse().unwrap());
+        let ours = |d: &&Vec<u8>| !engine::is_ours(d) && !line::is_hello(d);
+        let all: Vec<Vec<u8>> = w.wire.iter().filter(ours).cloned().collect();
+        assert!(!all.is_empty());
+        let rooms = &mut w.players[n].rooms;
+        let mine: HashSet<u32> = rooms.past.iter().map(|p| p.0).collect();
+        assert!(!mine.is_empty());
+        for d in all.iter().filter(|d| line::line_of(d).is_some_and(|l| mine.contains(&l))) {
+            assert_eq!(rooms.came(d, at, now), Came::Taken);
+        }
+    };
+    w.joined(1, &code);
+    w.run(100);
+    let now = w.now(1);
+    w.players[1].rooms.leave(now);
+    w.run(100);
+    stray(&mut w, 0);
+    stray(&mut w, 1);
+    // Not for ever: the numbers are free again.
+    w.run(PAST.as_millis() as u64 + 100);
+    assert!(w.players.iter().all(|p| p.rooms.past.is_empty()));
+}
+
+#[test]
 fn damaged_messages_are_harmless() {
     let mut w = World::new(&["Ann", "Bob"]);
     let code = w.open(0, info(4));

@@ -1,0 +1,20 @@
+# The Infinity plugin for every game that has include/netplay.h.
+[package]
+name = "infinity-netplay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Infinity, for any game that takes a netplay.h provider."
+
+[lib]
+# cdylib: the plugin; rlib: for the tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+infinity.workspace = true
+
+[dev-dependencies]
+# Holds the header to the library: a test compiles it.
+cc = "1"

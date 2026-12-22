@@ -51,10 +51,15 @@ const QUIET: Duration = Duration::from_secs(30);
 /// How long the host takes hellos from an address Beholder told it of, and from how many at once.
 const INTRODUCED: Duration = Duration::from_secs(60);
 const DOOR: usize = 32;
+/// How many hellos from addresses it was not told of yet the host looks at in a tick: each takes some work.
+const EARLY_HELLOS: u32 = 8;
 /// A joiner who never spoke on its line is forgotten after this.
 const SILENT: Duration = Duration::from_secs(10);
 /// How long somebody who is out and did not hear it is told again.
 const FAREWELL: Duration = Duration::from_secs(5);
+/// How long what still comes for a line that ended is known for ours, and for how many lines.
+const PAST: Duration = Duration::from_secs(30);
+const PASTS: usize = 256;
 /// How often the list is fetched, for the game and for a joiner who waits for a room to appear in it.
 const LIST_EVERY: Duration = Duration::from_secs(10);
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -269,6 +274,8 @@ pub struct Rooms {
     place: Place,
     error: i32,
     farewells: Vec<Farewell>,
+    /// The numbers of lines that ended, and until when they are kept.
+    past: VecDeque<(u32, Instant)>,
     out: VecDeque<(Vec<u8>, SocketAddrV4)>,
     events: VecDeque<Event>,
     inbox: VecDeque<(u32, Vec<u8>)>,
@@ -285,6 +292,7 @@ pub struct Rooms {
     awaited: HashSet<String>,
     /// How far this computer's calendar is behind the Identity service's.
     behind: i64,
+    early_hellos: u32,
 }
 
 /// An error of Beholder's, as the game and the player hear it.
@@ -325,6 +333,13 @@ pub fn stand_in(peer: u32, port: u16) -> SocketAddrV4 {
 /// Whom an address stands for; None for a real address.
 pub fn stands_for(ip: [u8; 4]) -> Option<u32> {
     (ip[0] == 100 && ip[1] & 0xC0 == 64).then(|| u32::from_be_bytes([0, ip[1] & 0x3F, ip[2], ip[3]]))
+}
+
+fn find<'a>(list: &'a [Listing], want: &str) -> Option<&'a Listing> {
+    list.iter().find(|l| match &l.kind {
+        Kind::Room { key, .. } => l.id == want || listing::code(key) == want,
+        Kind::Server { .. } => false,
+    })
 }
 
 fn game(who: u32, data: &[u8]) -> Vec<u8> {
@@ -424,6 +439,7 @@ impl Rooms {
             place: Place::Nowhere,
             error: 0,
             farewells: Vec::new(),
+            past: VecDeque::new(),
             out: VecDeque::new(),
             events: VecDeque::new(),
             inbox: VecDeque::new(),
@@ -437,6 +453,7 @@ impl Rooms {
             passes: Passes::default(),
             awaited: HashSet::new(),
             behind: 0,
+            early_hellos: 0,
         }
     }
 
@@ -565,6 +582,11 @@ impl Rooms {
             Kind::Server { .. } => true,
         };
         self.list.iter().filter(shown).collect()
+    }
+
+    /// The room in the list with this id or code, hidden or not.
+    pub fn find(&self, id_or_code: &str) -> Option<&Listing> {
+        find(&self.list, &listing::read_code(id_or_code).unwrap_or_else(|| id_or_code.trim().into()))
     }
 
     pub fn version(&self) -> &str {
@@ -784,6 +806,9 @@ impl Rooms {
             }
             return Came::Taken;
         }
+        if self.past.iter().any(|(n, _)| *n == number) {
+            return Came::Taken;
+        }
         match &mut self.place {
             Place::Host(h) => {
                 let Some((&peer, g)) = h.guests.iter_mut().find(|(_, g)| g.line.mine == number) else {
@@ -843,7 +868,12 @@ impl Rooms {
             self.out.push_back((g.welcome.clone(), from));
             return true;
         }
-        let Some(&(_, relayed)) = h.introduced.get(&from) else { return false };
+        let Some(&(_, relayed)) = h.introduced.get(&from) else {
+            // It may be faster here than Beholder's word of it. Then it is ours, and it is said again in a moment. A
+            // datagram of the game's may begin like one: only our room's key tells.
+            self.early_hellos += 1;
+            return self.early_hellos > EARLY_HELLOS || h.key.open(data).is_some();
+        };
         let Some(opening) = h.key.open(data) else { return true };
         let unix = now.unix.saturating_add_signed(self.behind);
         let verdict = if opening.papers.build != self.build {
@@ -991,15 +1021,24 @@ impl Rooms {
         for _ in 0..3 {
             say(&mut self.out, &mut line, path, &[OUT, why as u8]);
         }
+        self.ended(line.mine, now);
         self.farewells.push(Farewell { line, path, why, until: now.at + FAREWELL });
+    }
+
+    /// A line is over. What is still on its way on it, a goodbye said again for one, must not reach the game.
+    fn ended(&mut self, number: u32, now: Now) {
+        if self.past.len() >= PASTS {
+            self.past.pop_front();
+        }
+        self.past.push_back((number, now.at + PAST));
     }
 
     /// A guest is not there any more.
     fn gone(&mut self, peer: u32, text: &str, now: Now) {
         let Place::Host(h) = &mut self.place else { return };
-        if let Some(g) = h.guests.remove(&peer)
-            && g.ready
-        {
+        let Some(g) = h.guests.remove(&peer) else { return };
+        self.ended(g.line.mine, now);
+        if g.ready {
             self.left(peer, g.player.name, text, now);
         }
     }
@@ -1137,7 +1176,9 @@ impl Rooms {
     // Time.
 
     pub fn tick(&mut self, now: Now) {
+        self.early_hellos = 0;
         self.farewells.retain(|f| now.at < f.until);
+        self.past.retain(|(_, until)| now.at < *until);
         if let Place::Host(h) = &mut self.place {
             h.introduced.retain(|_, (since, _)| now.at.duration_since(*since) < INTRODUCED);
             // Kept fresh, for whoever comes next.
@@ -1212,11 +1253,7 @@ impl Rooms {
     fn look(&mut self, failed: Option<&str>, now: Now) {
         let Place::Joining(j) = &mut self.place else { return };
         let Step::Looking(_) = j.step else { return };
-        let is_it = |l: &&Listing| match &l.kind {
-            Kind::Room { key, .. } => l.id == j.want || listing::code(key) == j.want,
-            Kind::Server { .. } => false,
-        };
-        let found = if failed.is_none() { self.list.iter().find(is_it).cloned() } else { None };
+        let found = if failed.is_none() { find(&self.list, &j.want).cloned() } else { None };
         let Some(room) = found else {
             let (e, words) = beholder_says(failed.unwrap_or("NOT_FOUND"));
             // A room just opened, or a network that is just away, may be there in a moment. A clear no will not change.
@@ -1334,14 +1371,20 @@ impl Rooms {
             }
             Place::Joining(j) => {
                 self.engine.join_cancel();
-                if let Step::Proof { mut line, path, .. } = j.step {
-                    self.out.push_back((line.end(), path));
+                match j.step {
+                    Step::Proof { mut line, path, .. } => {
+                        self.out.push_back((line.end(), path));
+                        self.ended(line.mine, now);
+                    }
+                    Step::Hello { hello: Some(h), .. } => self.ended(h.number(), now),
+                    _ => {}
                 }
             }
             Place::Inside(mut i) => {
                 for _ in 0..3 {
                     self.out.push_back((i.line.end(), i.path));
                 }
+                self.ended(i.line.mine, now);
             }
         }
         self.inbox.clear();

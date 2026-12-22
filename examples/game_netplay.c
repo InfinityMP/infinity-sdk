@@ -1,8 +1,9 @@
 /* What a game adds to accept a network from a plugin, with netplay.h alone: it looks for one, and passes its datagrams
- * by it. Without a plugin nothing changes. The game_* functions stand for what the game already has. */
+ * by it. Without a plugin nothing changes. The game_* functions are what the game already has: here, those of game.c. */
 #include "netplay.h"
 
 #include <stddef.h>
+#include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -14,12 +15,17 @@ extern int game_socket_receive(uint8_t *out, uint32_t cap, NetplayAddress *from)
 extern void game_show_rooms(const NetplayRoom *rooms, uint32_t count);
 extern void game_connect(NetplayAddress host);
 extern void game_connect_failed(uint32_t why);
+extern void game_log(const char *line);
 
 static const NetplayProvider *net;
 
 static int raw_send(void *ctx, const uint8_t *data, uint32_t length, NetplayAddress to) {
     (void)ctx;
     return game_socket_send(data, length, to);
+}
+static void write_log(void *ctx, const char *line) {
+    (void)ctx;
+    game_log(line);
 }
 static void rooms_found(void *ctx, uint32_t request, const NetplayRoom *rooms, uint32_t count) {
     (void)ctx, (void)request;
@@ -41,12 +47,13 @@ static const NetplayGame game = {.size = sizeof game,
                                  .shape = NETPLAY_ROOMS,
                                  .max_players = 4,
                                  .data_folder = "netplay",
+                                 .log = write_log,
                                  .rooms_found = rooms_found,
                                  .join_room = join_room,
                                  .join_failed = join_failed,
                                  .send = raw_send};
 
-void netplay_load(const char *library, uint16_t port) {
+int netplay_load(const char *library, uint16_t port) {
 #ifdef _WIN32
     HMODULE lib = LoadLibraryA(library);
     NetplayProviderFn get = lib ? (NetplayProviderFn)(void (*)(void))GetProcAddress(lib, NETPLAY_PROVIDER_SYMBOL) : NULL;
@@ -56,6 +63,7 @@ void netplay_load(const char *library, uint16_t port) {
 #endif
     net = get ? get(&game) : NULL;
     if (net && net->start) net->start(net->user, port);
+    return net != NULL;
 }
 
 /* In place of the game's own send. */
@@ -73,7 +81,7 @@ int netplay_receive(uint8_t *out, uint32_t cap, NetplayAddress *from) {
         if (what == NETPLAY_REPLACED) return (int)length;
         if (what == NETPLAY_PASS) {
             if ((uint32_t)n > cap) continue;
-            for (int i = 0; i < n; i++) out[i] = raw[i];
+            memcpy(out, raw, (size_t)n);
             return n;
         }
     }
@@ -84,6 +92,18 @@ int netplay_search(uint32_t request) { return net && net->search && net->search(
 void netplay_hosting(const NetplayRoom *room) {
     if (net && net->hosting) net->hosting(net->user, room);
 }
+/* Whether the one at from may come in; their name, when it is certain. */
+int netplay_admit(NetplayAddress from, char name[48]) {
+    NetplayPlayer who = {.size = sizeof who};
+    if (!net || !net->admit) return 1;
+    if (!net->admit(net->user, from, &who)) return 0;
+    if (who.proven) memcpy(name, who.name, sizeof who.name);
+    return 1;
+}
 void netplay_tick(void) {
     if (net && net->tick) net->tick(net->user);
+}
+void netplay_stop(void) {
+    if (net && net->stop) net->stop(net->user);
+    net = NULL;
 }

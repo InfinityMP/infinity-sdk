@@ -46,17 +46,18 @@ typedef struct NetplayRoom {
     uint32_t size;
     uint32_t players;
     uint32_t max_players;
-    uint32_t locked;       /* 1: listed, but only invited players may enter */
+    uint32_t hidden;       /* 1: nobody finds it by searching; an invitation still opens it */
     const char *name;      /* what players read */
     const uint8_t *data;   /* the game's own description of it (map, mode), carried as it is: at most 200 bytes */
     uint32_t data_size;
-    NetplayAddress host;   /* in a room that was found: where the game connects */
+    NetplayAddress host;   /* in a room that was found: where the game connects. The first datagram to it is the way in:
+                            * send nothing to a room the player did not choose */
 } NetplayRoom;
 
 /* The player on this computer, or one who wants to come in. */
 typedef struct NetplayPlayer {
     uint32_t size;
-    uint32_t proven;       /* 1: the provider vouches for the name */
+    uint32_t proven;       /* 1: the provider vouches for the name. 0: it does not know them, and name and id are "" */
     char name[48];
     char id[64];           /* stays the same when the name changes: keep bans and scores under it. "" when unknown */
 } NetplayPlayer;
@@ -64,7 +65,8 @@ typedef struct NetplayPlayer {
 /* A server to play on. */
 typedef struct NetplayServer {
     uint32_t size;
-    uint32_t ready;        /* 0: not yet, ask again; 1: use it */
+    uint32_t ready;        /* 0: not yet, ask again; 1: use it; 2: there is none (nobody is signed in, the player chose no
+                            * server, or the network says no) */
     char address[256];     /* "https://play.example.net:7000" */
     char pass[1024];       /* sent to that server as it is, never kept or logged; ask again before each connection */
 } NetplayServer;
@@ -110,7 +112,8 @@ typedef struct NetplayGame {
     /* NETPLAY_ROOMS */
     /* The answer to search. Rooms may be added in later calls with the same request. */
     void (*rooms_found)(void *ctx, uint32_t request, const NetplayRoom *rooms, uint32_t count);
-    /* The player accepted an invitation outside the game: join this room now. */
+    /* The player chose this room outside the game, or accepted an invitation: join it now. What is not known of it is 0
+     * or empty; host is always there. */
     void (*join_room)(void *ctx, const NetplayRoom *room);
     void (*join_failed)(void *ctx, NetplayAddress host, uint32_t why);
     /* Sends a datagram from the game's own socket, untouched. 1 when sent. */
@@ -137,11 +140,13 @@ typedef struct NetplayProvider {
     void *user;                /* given back in every call */
     const char *name;          /* what players read: "Play on <name>" */
 
-    /* First of all, and once. port: the game's own UDP socket, 0 when it has none. */
+    /* The game's own UDP socket is there, on this port (0: it has none). Once, and before anything below but player,
+     * open_page and tick. */
     void (*start)(void *user, uint16_t port);
     /* Last of all. Nothing of the provider runs once it returned. */
     void (*stop)(void *user);
-    /* Every few milliseconds. */
+    /* Every few milliseconds, from the beginning, and while the game loads too if it can. The provider calls the game
+     * from here, but for send, which may come from any of these. */
     void (*tick)(void *user);
 
     /* 1 and *out filled in when a player is signed in, else 0. */
@@ -154,9 +159,11 @@ typedef struct NetplayProvider {
     int (*search)(void *user, uint32_t request);
     /* The room this computer hosts, each time something about it changes; NULL when it closed. */
     void (*hosting)(void *user, const NetplayRoom *room);
-    /* May the one at from come into this computer's room? 1 and who they are, or 0. */
+    /* May the one at from come into this computer's room? 1 and who they are, or 0. In a room of somebody else's, its
+     * host's address tells who they are. */
     int (*admit)(void *user, NetplayAddress from, NetplayPlayer *who);
-    /* The one at who left, or was put out by the host. */
+    /* The one at who left this computer's room, or was put out of it (kicked). In a room of somebody else's, who is its
+     * host: the player left the room. */
     void (*left)(void *user, NetplayAddress who, int kicked);
     /* A datagram came to the game's socket. Returns NETPLAY_PASS, NETPLAY_TAKEN or NETPLAY_REPLACED. */
     int (*inbound)(void *user, const uint8_t *data, uint32_t length, NetplayAddress *from, uint8_t *out,

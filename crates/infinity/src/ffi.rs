@@ -9,7 +9,7 @@ use crate::listing::Kind;
 use crate::rooms::{Came, Event, Info, Stage};
 use crate::run::{Infinity, Settings, Sign, Told};
 use crate::token::Got;
-use crate::{BEHOLDER, IDENTITY, Log, code};
+use crate::{Log, code};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::net::SocketAddrV4;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,6 +21,7 @@ const EV_ROOM: u32 = 5;
 const EV_PEER_JOINED: u32 = 6;
 const EV_PEER_LEFT: u32 = 7;
 const EV_PASS: u32 = 8;
+const EV_PLAY: u32 = 9;
 
 #[repr(C)]
 pub struct InfinityConfig {
@@ -250,11 +251,7 @@ pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut 
         }
         let c = &*config;
         let (Some(game), Some(version)) = (read(c.game), read(c.version)) else { return code::ARGUMENT };
-        // What infinity-dev and the Launcher set for the games they start.
-        let or = |given: Option<&str>, var: &str, usual: &str| {
-            let set = || std::env::var(var).ok().filter(|v| !v.is_empty());
-            given.filter(|g| !g.is_empty()).map(String::from).or_else(set).unwrap_or_else(|| usual.into())
-        };
+
         let log = c.log.map_or_else(Log::default, |log| {
             let user = User(c.user);
             Log::new(move |line| {
@@ -263,16 +260,13 @@ pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut 
                 }
             })
         });
-        let settings = Settings {
-            game: game.into(),
-            version: version.into(),
-            folder: read(c.data_folder).unwrap_or(".").into(),
-            identity: or(read(c.identity), "INFINITY_IDENTITY", IDENTITY),
-            beholder: or(read(c.beholder), "INFINITY_BEHOLDER", BEHOLDER),
-            accounts: None,
-            force_relay: std::env::var("INFINITY_FORCE_RELAY").is_ok_and(|v| v == "1"),
-            log,
-        };
+        let folder = read(c.data_folder).unwrap_or(".");
+        let mut settings = Settings::usual(game, version, folder.as_ref(), log);
+        for (given, usual) in [(c.identity, &mut settings.identity), (c.beholder, &mut settings.beholder)] {
+            if let Some(g) = read(given).filter(|g| !g.is_empty()) {
+                *usual = g.into();
+            }
+        }
         let Ok(Some(inf)) = catch_unwind(AssertUnwindSafe(|| Infinity::open(settings))) else { return code::ARGUMENT };
         out.write(Box::into_raw(Box::new(inf)));
     }
@@ -297,6 +291,8 @@ pub unsafe extern "C" fn infinity_poll(inf: *const Infinity, out: *mut InfinityE
         let mut e = InfinityEvent::empty();
         match told {
             Told::Account => e.kind = EV_ACCOUNT,
+            Told::Play(what) if what.contains("://") => (e.kind, e.text) = (EV_PLAY, text(&what)),
+            Told::Play(what) => (e.kind, e.id) = (EV_PLAY, text(&what)),
             Told::Room(Event::Listings { error, text: t }) => {
                 (e.kind, e.error, e.text) = (EV_LISTINGS, error, text(&t))
             }
@@ -708,6 +704,7 @@ mod tests {
             ("INFINITY_EV_PEER_JOINED", EV_PEER_JOINED as i32),
             ("INFINITY_EV_PEER_LEFT", EV_PEER_LEFT as i32),
             ("INFINITY_EV_PASS", EV_PASS as i32),
+            ("INFINITY_EV_PLAY", EV_PLAY as i32),
         ] {
             numbers += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
         }
