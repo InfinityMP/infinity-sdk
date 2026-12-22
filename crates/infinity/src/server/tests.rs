@@ -6,8 +6,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const AT: &str = "https://play.example.net:7000";
-const FAST: Pace =
-    Pace { every: Duration::from_millis(60), soon: Duration::from_millis(20), keys: Duration::from_secs(3600) };
+const FAST: Pace = Pace {
+    every: Duration::from_millis(60),
+    soon: Duration::from_millis(20),
+    keys: Duration::from_secs(3600),
+    again: Duration::from_millis(30),
+};
 
 struct Folder(PathBuf);
 
@@ -176,19 +180,25 @@ fn one_who_may_no_longer_play_is_told_and_does_not_come_back() {
                 bob.into_iter().map(|n| json!({"index": n, "name": "Bob", "reason": "BANNED"})).collect();
             (200, json!({"gone": gone, "unread": []}), "")
         }
-        _ => (503, json!({"error": {"code": "DOWN"}}), ""),
+        _ => (503, json!({"error": {"code": "DOWN", "message": "for a while"}}), ""),
     }));
     fn bobs_middle() -> String {
         pass_of(&network_key(), "Bob", AT, 5000).split('.').nth(1).unwrap().into()
     }
-    let s = server(f.config(&url));
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let to = log.clone();
+    let s = server(Config { log: Log::new(move |l| to.lock().unwrap().push(l.into())), ..f.config(&url) });
     let of = |name: &str, at| pass_of(&network_key(), name, AT, at);
     for name in ["Ann", "Bob"] {
         assert_eq!(s.entered(&of(name, 5000)), code::OK);
     }
     let questions = || seen.lock().unwrap().iter().filter(|x| x.line.ends_with("/seats/check")).count();
-    until("a question", || questions() >= 1);
+    let lines = || log.lock().unwrap().join("\n");
+    // (each question's answer is in the log before the next one is asked)
+    until("three questions", || questions() >= 3);
     assert_eq!(s.gone(), None, "nobody leaves because the network does not answer");
+    assert!(lines().contains("the question who may still play: DOWN: for a while"), "{}", lines());
+    assert_eq!(lines().matches("DOWN").count(), 1, "said once: {}", lines());
     banned.store(true, SeqCst);
     until("Bob is gone", || !s.shared.lock().gone.is_empty());
     assert_eq!(s.gone().map(|p| (p.name, p.id)), Some(("Bob".into(), "uid-Bob".into())));

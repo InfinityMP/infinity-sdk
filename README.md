@@ -68,7 +68,8 @@ infinity-dev play Ann ./client http://127.0.0.1:7000
 infinity-dev play Bob ./client http://127.0.0.1:7000
 ```
 
-Type `ban Bob` in the network's window, and the server puts Bob out.
+Type `ban Bob` in the network's window, and the server puts Bob out. To try a server before its game can sign in,
+`infinity-dev pass Ann <the server's address>` prints a pass to send it.
 
 And a game that only knows `netplay.h`, with the plugin and without it:
 

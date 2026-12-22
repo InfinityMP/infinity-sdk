@@ -35,6 +35,14 @@ impl Reply {
             .find_map(Value::as_str)
             .map_or_else(|| format!("HTTP {}", self.status), |c| crate::clean(c, 60))
     }
+
+    /// The code and what the service says about it, for the log of whoever runs the server.
+    pub fn why(&self) -> String {
+        match self.body["error"]["message"].as_str() {
+            Some(m) => format!("{}: {}", self.code(), crate::clean(m, 160)),
+            None => self.code(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

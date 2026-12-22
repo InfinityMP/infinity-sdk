@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `infinity-dev`: see the help below.
 
+use infinity::run::{Infinity, Settings};
+use infinity::token::Got;
 use infinity_dev::{ATTRIBUTION, Lists, Network, PLAYERS, Ports, accounts, answers};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 A whole Infinity on this computer, for testing a game with nobody else and no account.
@@ -18,6 +21,9 @@ A whole Infinity on this computer, for testing a game with nobody else and no ac
   infinity-dev play <player> <program> [argument ...]
       Starts a program as one of the players. Nothing in the program changes: it is signed in to this network.
       Set INFINITY_FORCE_RELAY=1 to try it through the relay.
+
+  infinity-dev pass <player> <server's address>
+      Prints a pass, for trying a server that has no game yet. The address is the server's own, exactly.
 
 Try it with the SDK's example, in three windows:
   infinity-dev network examplegame
@@ -65,14 +71,47 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
     Ok(())
 }
 
-fn play(player: &str, program: &str, arguments: &[String]) -> Result<ExitCode, String> {
+/// Where the network is, and this player's account file.
+fn running(player: &str) -> Result<(String, String, PathBuf), String> {
     let (Some(identity), Some(beholder)) = (answers(Ports::USUAL.identity), answers(Ports::USUAL.beholder)) else {
         return Err("start the network first: infinity-dev network <game>".into());
     };
     let dir = accounts(&folder(), player);
-    if !dir.is_dir() {
-        return Err(format!("there is no player {player}"));
+    if dir.is_dir() { Ok((identity, beholder, dir)) } else { Err(format!("there is no player {player}")) }
+}
+
+fn pass(player: &str, server: &str) -> Result<(), String> {
+    let (identity, beholder, dir) = running(player)?;
+    let s = Settings {
+        game: "pass".into(),
+        version: "1".into(),
+        folder: dir.clone(),
+        identity,
+        beholder,
+        accounts: Some(dir),
+        ..Settings::default()
+    };
+    let inf = Infinity::open(s).ok_or("it cannot be opened")?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        if !inf.looked() {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        match inf.with(|r, now| r.server_pass(server.trim_end_matches('/'), now)) {
+            Got::Pass(p) => {
+                println!("{p}");
+                return Ok(());
+            }
+            Got::Failed(_, why) => return Err(why),
+            Got::Wait => std::thread::sleep(Duration::from_millis(20)),
+        }
     }
+    Err("no pass came".into())
+}
+
+fn play(player: &str, program: &str, arguments: &[String]) -> Result<ExitCode, String> {
+    let (identity, beholder, dir) = running(player)?;
     let status = Command::new(program)
         .args(arguments)
         .env("INFINITY_ACCOUNTS_DIR", dir)
@@ -92,6 +131,7 @@ fn main() -> ExitCode {
             network(game, lists, a[2..].to_vec()).map(|()| ExitCode::SUCCESS)
         }
         (Some("play"), Some(player), Some(program)) => play(player, program, &a[3..]),
+        (Some("pass"), Some(player), Some(server)) => pass(player, server).map(|()| ExitCode::SUCCESS),
         _ => {
             println!("{HELP}\n{ATTRIBUTION}");
             return if a.is_empty() || word(0) == Some("--help") { ExitCode::SUCCESS } else { ExitCode::from(2) };

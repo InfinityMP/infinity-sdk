@@ -121,8 +121,8 @@ impl Network {
         let config = beholder_relay::Config::new(at, stretch, passes.verifying_key());
         tokio::spawn(beholder_relay::run(config, control));
 
-        let kind = if lists == Lists::Rooms { "room" } else { "server" };
-        let kind = format!("[[game]]\nid = \"{game}\"\ntitle = \"{game}\"\nkind = \"{kind}\"\n");
+        let (kind, most) = if lists == Lists::Rooms { ("room", 64) } else { ("server", 100_000) };
+        let kind = format!("[[game]]\nid = \"{game}\"\ntitle = \"{game}\"\nkind = \"{kind}\"\nmax_capacity = {most}\n");
         let games = beholder::games_from_toml(&kind).map_err(|e| format!("the game's id {game:?}: {e}"))?;
         let relay = Relay { addr: at.to_string(), key: passes };
         let state = AppState::new(games, false, beholder_core::http::system_clock()).with_relay(relay);

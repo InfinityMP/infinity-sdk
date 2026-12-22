@@ -51,8 +51,8 @@ Make an Ed25519 key once and keep it: it is your server's identity. Every 30 sec
 `meta` may say more, for the game or for pages that show servers: at most 8 names of letters and digits, each with a whole
 number, a boolean or a text of at most 48 characters. Keep it under 200 bytes, so that games with the SDK can read it.
 
-Send it with the header `Beholder-Signature`: the base64 of your key's signature of these bytes, where the last line is the exact
-body you send:
+Send it with the header `Beholder-Signature`: the base64 of your key's signature of these bytes, where the last line
+is the exact body you send:
 
 ```
 beholder-v2\nannounce\n<game>\n\n<body>

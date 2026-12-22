@@ -13,7 +13,7 @@ use crate::{Log, base, canonical, clean, code};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use beholder_proto::{
-    Announce, Withdraw, default_version_ok, meta_ok, public_key_b64, region_ok, sign, valid_endpoint,
+    Announce, Withdraw, default_version_ok, listing_id, meta_ok, public_key_b64, region_ok, sign, valid_endpoint,
 };
 pub use beholder_proto::{Meta, MetaValue};
 use ed25519_dalek::SigningKey;
@@ -33,9 +33,15 @@ struct Pace {
     soon: Duration,
     /// The keys are fetched again after this, and no sooner than `every` when a pass names one that is not there.
     keys: Duration,
+    /// What did not work is tried again after this, and then less and less often.
+    again: Duration,
 }
-const PACE: Pace =
-    Pace { every: Duration::from_secs(30), soon: Duration::from_secs(10), keys: Duration::from_secs(3600) };
+const PACE: Pace = Pace {
+    every: Duration::from_secs(30),
+    soon: Duration::from_secs(10),
+    keys: Duration::from_secs(3600),
+    again: Duration::from_secs(5),
+};
 /// The most passes in one question, and questions at a time: the network takes 30 a minute.
 const PASSES: usize = 32;
 const QUESTIONS: usize = 12;
@@ -175,7 +181,7 @@ impl Shared {
         let url = format!("{}/identity/v1/keys", base(&self.config.identity));
         let r = http.send(Method::Get, &url, &[], None, QUICK)?;
         if !r.ok() || !self.ring().fill(&r.body) {
-            return Err(r.code());
+            return Err(r.why());
         }
         self.lock().keys = Some(Instant::now());
         let keep = json!({"identity": canonical(&self.config.identity), "keys": r.body["keys"]});
@@ -194,7 +200,7 @@ impl Shared {
             let body = json!({"aud": self.config.address, "tokens": passes}).to_string();
             let r = http.send(Method::Post, &url, &[], Some(body.as_bytes()), QUICK)?;
             if !r.ok() {
-                return Err(r.code());
+                return Err(r.why());
             }
             let mut s = self.lock();
             for (_, id, _) in some {
@@ -227,7 +233,7 @@ impl Shared {
         let url = format!("{}/v2/{game}/{what}", self.config.beholder.trim_end_matches('/'));
         let signature = sign(&self.key, what, game, "", body);
         let r = http.send(Method::Post, &url, &[("Beholder-Signature", &signature)], Some(body), wait)?;
-        if r.ok() { Ok(()) } else { Err(r.code()) }
+        if r.ok() { Ok(()) } else { Err(r.why()) }
     }
 
     fn announce(&self, http: &Http, s: &Info) -> Result<(), String> {
@@ -265,7 +271,7 @@ impl Shared {
         let mut seats = Work { due: now, what: "the question who may still play", ..Work::default() };
         let mut list = Work { due: now, what: "the listing", ..Work::default() };
         let mut listed = false;
-        let Pace { every, soon, keys: refresh } = self.pace;
+        let Pace { every, soon, keys: refresh, again } = self.pace;
         loop {
             let (shown, seated) = {
                 let s = self.lock();
@@ -301,11 +307,11 @@ impl Shared {
             let log = &self.config.log;
             if Instant::now() >= keys.due {
                 let r = self.fetch_keys(&http);
-                keys.did(r, refresh, log);
+                keys.did(r, refresh, again, log);
             }
             if seated && Instant::now() >= seats.due {
                 let r = self.check_seated(&http);
-                seats.did(r, every, log);
+                seats.did(r, every, again, log);
             }
             if let Some(shown) = shown
                 && Instant::now() >= list.due
@@ -316,7 +322,7 @@ impl Shared {
                     let mut s = self.lock();
                     s.changed = s.shown.as_ref() != Some(&shown);
                 }
-                list.did(r, every, log);
+                list.did(r, every, again, log);
             }
         }
         if listed {
@@ -343,7 +349,7 @@ impl Default for Work {
 }
 
 impl Work {
-    fn did(&mut self, r: Result<(), String>, every: Duration, log: &Log) {
+    fn did(&mut self, r: Result<(), String>, every: Duration, again: Duration, log: &Log) {
         self.done = Instant::now();
         match r {
             Ok(()) => {
@@ -357,7 +363,7 @@ impl Work {
                     log.line(&format!("{}: {e}", self.what));
                     self.wrong = Some(e);
                 }
-                self.due = self.done + Duration::from_secs((5 << self.misses.min(4)).min(60));
+                self.due = self.done + (again * (1 << self.misses.min(4))).min(Duration::from_secs(60));
                 self.misses += 1;
             }
         }
@@ -386,7 +392,9 @@ impl Server {
             return Err(format!("{:?} is not a server's address: https://host:port", config.address));
         }
         let (key, lock) = own_key(&config.key_file)?;
-        config.log.line(&format!("this server's key is {}", public_key_b64(&key)));
+        // What an operator writes down to make the server official.
+        let id = listing_id(&public_key_b64(&key)).expect("a key's id");
+        config.log.line(&format!("this server's id in the list is {id}"));
         let shared = Arc::new(Shared {
             ring: Mutex::new(Keyring::new(&config.identity)),
             config,
