@@ -61,7 +61,7 @@ enum {                              /* InfinityConfig.flags */
 typedef struct InfinityConfig {
     uint32_t size;
     uint32_t flags;                 /* 0, or INFINITY_OWN_ACCOUNTS */
-    const char *game;               /* the game's id on the network: "examplemp" */
+    const char *game;               /* the game's id on the network: "examplegame" */
     const char *version;            /* players meet only with the same one: "1.4.0" */
     const char *data_folder;        /* a folder this game may write to: it keeps a small key there */
     const char *identity;           /* NULL: Infinity. Another network's Identity service, or infinity-dev's */

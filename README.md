@@ -51,7 +51,7 @@ C compiler.
 cargo build -p infinity -p infinity-dev
 cc -Iinclude examples/room.c -Ltarget/debug -linfinity -o room
 
-infinity-dev network examplemp             # in one window
+infinity-dev network examplegame           # in one window
 infinity-dev play Ann ./room host          # in another: it shows a code
 infinity-dev play Bob ./room join <code>   # and in a third
 ```

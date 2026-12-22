@@ -18,7 +18,7 @@ typedef struct InfinityServer InfinityServer;
 typedef struct InfinityServerConfig {
     uint32_t size;
     uint32_t flags;                 /* 0, or INFINITY_OWN_ACCOUNTS: this server also keeps name-and-PIN accounts */
-    const char *game;               /* "examplemp" */
+    const char *game;               /* "examplegame" */
     const char *version;
     const char *address;            /* the public address players connect to, exactly: passes are made out to it */
     const char *key_file;           /* made on the first start. It is what makes this server official: keep a copy. Its

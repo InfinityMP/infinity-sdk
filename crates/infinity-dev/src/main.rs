@@ -16,7 +16,7 @@ A whole Infinity on this computer, for testing a game with nobody else and no ac
       Set INFINITY_FORCE_RELAY=1 to try it through the relay.
 
 Try it with the SDK's example, in three windows:
-  infinity-dev network examplemp
+  infinity-dev network examplegame
   infinity-dev play Ann room host
   infinity-dev play Bob room join <the code it shows>
 ";

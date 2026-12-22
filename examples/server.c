@@ -7,7 +7,7 @@ static InfinityServer *net;
 
 int server_start(void) {
     InfinityServerConfig config = {.size = sizeof config,
-                                   .game = "examplemp",
+                                   .game = "examplegame",
                                    .version = "1.0.0",
                                    .address = "https://play.example.net:7000",
                                    .key_file = "server.key"};
