@@ -10,8 +10,9 @@
  *   NETPLAY_ROOMS    players host for each other: the provider lists rooms and carries datagrams between players
  *   NETPLAY_SERVER   players connect to a server: the provider gives its address and a pass that proves who the player is
  *
- * How the two meet: the provider's library exports netplay_provider (below). A game with a plugin system of its own may
- * instead hand NetplayGame to a plugin its own way.
+ * How the two meet: the provider's library exports netplay_provider (below). The game loads the library that the
+ * environment variable NETPLAY_PROVIDER names, which is how a launcher brings its network along, or one from a place of
+ * its own. A game with a plugin system may instead hand NetplayGame to a plugin its own way.
  *
  * Rules, for both sides:
  *   - Every table and struct starts with its size. Version 1 only ever grows, at the end: check the size before using
@@ -59,7 +60,8 @@ typedef struct NetplayPlayer {
     uint32_t size;
     uint32_t proven;       /* 1: the provider vouches for the name. 0: it does not know them, and name and id are "" */
     char name[48];
-    char id[64];           /* stays the same when the name changes: keep bans and scores under it. "" when unknown */
+    char id[64];           /* stays the same when the name changes: keep bans and scores under it. "" when not known, or
+                            * not yet */
 } NetplayPlayer;
 
 /* A server to play on. */
@@ -149,7 +151,8 @@ typedef struct NetplayProvider {
      * from here, but for send, which may come from any of these. */
     void (*tick)(void *user);
 
-    /* 1 and *out filled in when a player is signed in, else 0. */
+    /* 1 and *out filled in when a player is signed in, else 0. One who signed in before has their name from the very
+     * beginning; when more is known, player_changed says so. */
     int (*player)(void *user, NetplayPlayer *out);
     /* The player wants to sign in, see friends, or invite someone. 1 when the provider shows something of its own. */
     int (*open_page)(void *user, const char *page); /* "account", "friends", "invite" */
@@ -194,6 +197,7 @@ typedef struct NetplayProvider {
 #endif
 typedef const NetplayProvider *(*NetplayProviderFn)(const NetplayGame *game);
 #define NETPLAY_PROVIDER_SYMBOL "netplay_provider"
+#define NETPLAY_PROVIDER_VARIABLE "NETPLAY_PROVIDER"
 
 #ifdef __cplusplus
 }

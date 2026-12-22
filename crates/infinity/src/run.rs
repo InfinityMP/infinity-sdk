@@ -183,9 +183,12 @@ impl Infinity {
         let (key, lock) = room_key(&s.folder, &s.log);
         let mut rooms = Rooms::new(s.log.clone(), &s.game, &s.version, &s.identity, key);
         rooms.force_relay(s.force_relay);
+        let session = Session::new(s.log.clone(), Http::default(), &s.identity, s.accounts.clone());
+        // Many games take the player's name as they start: it is there at once, and the id once the service said it.
+        let me = session.name().map_or_else(Me::default, |name| Me { sign: Sign::In, name, ..Me::default() });
         let core = Core {
             rooms,
-            me: Me::default(),
+            me,
             looked: false,
             account_changed: false,
             play: s.play.clone(),
@@ -200,7 +203,6 @@ impl Infinity {
             start: Instant::now(),
         });
         let (jobs, todo) = channel();
-        let session = Session::new(s.log.clone(), Http::default(), &s.identity, s.accounts.clone());
         let beholder = s.beholder.trim_end_matches('/').to_string();
         let mut inf = Infinity { shared: shared.clone(), threads: Vec::new(), jobs: Some(jobs.clone()) };
         let (a, b, c) = (shared.clone(), shared.clone(), shared);
@@ -233,7 +235,8 @@ impl Infinity {
         self.shared.lock().me.clone()
     }
 
-    /// Whether [`Infinity::me`] is known yet: it takes a moment after the start.
+    /// Whether the service said who [`Infinity::me`] is yet: it takes a moment after the start. The name on this
+    /// computer's account is there before.
     pub fn looked(&self) -> bool {
         self.shared.lock().looked
     }

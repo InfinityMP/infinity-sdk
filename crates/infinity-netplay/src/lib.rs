@@ -514,7 +514,10 @@ unsafe extern "C" fn player(user: *mut c_void, out: *mut NetplayPlayer) -> c_int
             let me = inf.me();
             let there = me.sign == Sign::In;
             if there {
+                let known = !me.id.is_empty();
                 write_player(out, Some((me.name, me.id)));
+                // From this computer's account alone, until the service said so too.
+                out.proven = known.into();
             }
             there.into()
         })

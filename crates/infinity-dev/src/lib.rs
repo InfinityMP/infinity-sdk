@@ -71,8 +71,10 @@ fn serve(l: TcpListener, app: Router) {
 /// Two neighbouring ports for each relay session, from here on: a stretch that is free now.
 fn session_ports() -> Result<(u16, u16), String> {
     let free = |from: u16| (from..from + 16).all(|p| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, p)).is_ok());
-    (0..40)
-        .map(|n| 47_000 + n * 16)
+    // Somebody else may have thousands in a row: WSL, for one, keeps a block of them for Linux.
+    [47_000, 38_000, 29_000, 20_000]
+        .iter()
+        .flat_map(|from| (0..40).map(move |n| from + n * 16))
         .find(|f| free(*f))
         .map(|f| (f, f + 15))
         .ok_or_else(|| "no free ports for the relay".into())

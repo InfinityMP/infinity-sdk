@@ -2,7 +2,11 @@
  * by it. Without a plugin nothing changes. The game_* functions are what the game already has: here, those of game.c. */
 #include "netplay.h"
 
+#ifdef _WIN32
+#define _CRT_SECURE_NO_WARNINGS /* getenv */
+#endif
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -53,13 +57,17 @@ static const NetplayGame game = {.size = sizeof game,
                                  .join_failed = join_failed,
                                  .send = raw_send};
 
+/* library NULL: the one a launcher names, if one does. */
 int netplay_load(const char *library, uint16_t port) {
+    NetplayProviderFn get = NULL;
+    if (!library) library = getenv(NETPLAY_PROVIDER_VARIABLE);
+    if (!library || !*library) return 0;
 #ifdef _WIN32
     HMODULE lib = LoadLibraryA(library);
-    NetplayProviderFn get = lib ? (NetplayProviderFn)(void (*)(void))GetProcAddress(lib, NETPLAY_PROVIDER_SYMBOL) : NULL;
+    if (lib) get = (NetplayProviderFn)(void (*)(void))GetProcAddress(lib, NETPLAY_PROVIDER_SYMBOL);
 #else
     void *lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-    NetplayProviderFn get = lib ? (NetplayProviderFn)dlsym(lib, NETPLAY_PROVIDER_SYMBOL) : NULL;
+    if (lib) *(void **)&get = dlsym(lib, NETPLAY_PROVIDER_SYMBOL);
 #endif
     net = get ? get(&game) : NULL;
     if (net && net->start) net->start(net->user, port);

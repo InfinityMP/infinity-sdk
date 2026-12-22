@@ -137,6 +137,14 @@ impl Session {
         );
     }
 
+    /// The name of the account on this computer, without asking anybody.
+    pub fn name(&self) -> Option<String> {
+        match (self.read)() {
+            Lookup::SignedIn(a) => Some(crate::clean(&a.name, 31)),
+            _ => None,
+        }
+    }
+
     /// The session, signed in now when there is none.
     pub fn signed(&self) -> Result<Signed, Trouble> {
         let mut i = self.lock();

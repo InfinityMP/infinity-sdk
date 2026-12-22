@@ -67,8 +67,8 @@ infinity-dev play Bob ./game join target/debug/libinfinity_netplay.so
 ./game host                                                               # on the local network, as it always could
 ```
 
-With `INFINITY_PLAY` set to a room's code or a server's address, a game goes straight there. It is how a launcher starts
-one.
+A launcher sets two variables for the games it starts: `NETPLAY_PROVIDER` names the plugin, and `INFINITY_PLAY`, when the
+player chose one there, the room's code or the server's address to go straight to.
 
 `cargo test -p infinity` checks the library, and `cargo test -p infinity-dev` has real players meet on that network.
 

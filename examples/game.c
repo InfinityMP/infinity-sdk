@@ -3,6 +3,7 @@
  *
  *   game host [plugin]              opens a room
  *   game join [plugin]              finds a room, and gets in
+ *                                   (the plugin may also come from a launcher, in NETPLAY_PROVIDER)
  *   game join <address> <port>      on the local network
  */
 #ifdef _WIN32
@@ -116,7 +117,7 @@ int main(int argc, char **argv) {
         unsigned a, b, c, d;
         if (sscanf(argv[2], "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 2;
         host = (NetplayAddress){{(uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d}, (uint16_t)atoi(argv[3]), 0};
-    } else if (argc == 3 && !netplay_load(argv[2], port)) {
+    } else if (!netplay_load(argc == 3 ? argv[2] : NULL, port)) {
         puts("no plugin: the local network only");
     }
     printf("%s, port %u\n", hosting ? "hosting" : "joining", port);

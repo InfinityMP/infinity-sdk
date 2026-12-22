@@ -343,6 +343,8 @@ fn a_room_chosen_outside_the_game_is_joined() {
 fn a_game_that_is_quicker_than_the_sign_in_gets_in_too() {
     let quick = |n: usize| Game::with(network().settings(GAME, &format!("Gamer-{n}"), &folder(&format!("Gamer-{n}"))));
     let ann = quick(7);
+    // Her name is there at once, for games that take it as they start; the id is not known yet.
+    assert_eq!(ann.player(), Some(("Gamer-7".into(), String::new())));
     ann.host("Quick room", 1, false);
     ann.until("open", |g| g.inner.heard.lock().unwrap().log.iter().any(|l| l.contains("is open")));
     let bob = quick(8);
