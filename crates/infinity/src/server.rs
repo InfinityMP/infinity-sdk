@@ -8,6 +8,7 @@
 
 use crate::http::{Http, Method, QUICK};
 use crate::listing::DATA;
+use crate::scores::{LINES, Line, board_ok, once};
 use crate::token::{Bad, Keyring, Player};
 use crate::{Log, base, canonical, clean, code};
 use base64::Engine as _;
@@ -18,6 +19,7 @@ use beholder_proto::{
 pub use beholder_proto::{Meta, MetaValue};
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
@@ -48,6 +50,9 @@ const QUESTIONS: usize = 12;
 /// Passes made before the network said no to a player are worth nothing. None is good for longer than this.
 const REMEMBER: u64 = 24 * 3600;
 const GOODBYE: Duration = Duration::from_secs(2);
+/// The most names remembered, and results waiting.
+const NAMES: usize = 100_000;
+const RESULTS: usize = 10_000;
 
 #[derive(Clone, Default)]
 pub struct Config {
@@ -59,6 +64,8 @@ pub struct Config {
     pub key_file: PathBuf,
     pub identity: String,
     pub beholder: String,
+    /// The leaderboards.
+    pub scores: String,
     pub log: Log,
 }
 
@@ -80,9 +87,18 @@ struct Seated {
     asked: Option<Instant>,
 }
 
+/// A match's result on its way to the leaderboards.
+struct Reported {
+    board: String,
+    body: Value,
+}
+
 #[derive(Default)]
 struct State {
     seated: HashMap<String, Seated>,
+    /// Those whose passes were good, by account: results name them.
+    names: HashMap<String, String>,
+    results: VecDeque<Reported>,
     gone: VecDeque<Player>,
     /// The accounts of those, and when (Unix seconds).
     refused: HashMap<String, u64>,
@@ -129,7 +145,9 @@ fn own_key(path: &Path) -> Result<(SigningKey, File), String> {
     let taken = || format!("{}: another server is running with this key", path.display());
     let mut file = open.open(path).map_err(|e| if e.raw_os_error() == Some(SHARED) { taken() } else { wrong(e) })?;
     #[cfg(unix)]
-    file.try_lock().map_err(|_| taken())?;
+    if !crate::lock_file(&file) {
+        return Err(taken());
+    }
     let mut kept = Vec::new();
     file.read_to_end(&mut kept).map_err(wrong)?;
     if kept.trim_ascii().is_empty() {
@@ -256,6 +274,31 @@ impl Shared {
         self.ask_beholder(http, "announce", &serde_json::to_vec(&a).map_err(|e| e.to_string())?, QUICK)
     }
 
+    /// Sends the results that wait. One the service will never take is dropped.
+    fn send_results(&self, http: &Http) -> Result<(), String> {
+        let (game, scores) = (&self.config.game, base(&self.config.scores));
+        loop {
+            let Some((board, mut body)) = self.lock().results.front().map(|r| (r.board.clone(), r.body.clone())) else {
+                return Ok(());
+            };
+            body["to"] = scores.clone().into();
+            body["publicKey"] = public_key_b64(&self.key).into();
+            body["issuedAt"] = unix().into();
+            let body = body.to_string();
+            let signature = sign(&self.key, "result", game, &board, body.as_bytes());
+            let url = format!("{scores}/v1/{game}/{board}/server-results");
+            let head = [("Infinity-Signature", signature.as_str())];
+            let r = http.send(Method::Post, &url, &head, Some(body.as_bytes()), QUICK)?;
+            if r.status == 429 || r.status >= 500 {
+                return Err(r.why());
+            }
+            if !r.ok() {
+                self.config.log.line(&format!("a result for {board} was not taken: {}", r.why()));
+            }
+            self.lock().results.pop_front();
+        }
+    }
+
     fn withdraw(&self, http: &Http) {
         let w = Withdraw { public_key: public_key_b64(&self.key), issued_at: unix() };
         if let Ok(body) = serde_json::to_vec(&w) {
@@ -270,10 +313,11 @@ impl Shared {
         let mut keys = Work { due: now, what: "the network's keys", ..Work::default() };
         let mut seats = Work { due: now, what: "the question who may still play", ..Work::default() };
         let mut list = Work { due: now, what: "the listing", ..Work::default() };
+        let mut results = Work { due: now, what: "the results for the leaderboards", ..Work::default() };
         let mut listed = false;
         let Pace { every, soon, keys: refresh, again } = self.pace;
         loop {
-            let (shown, seated) = {
+            let (shown, seated, reported) = {
                 let s = self.lock();
                 if s.stop {
                     break;
@@ -283,6 +327,7 @@ impl Shared {
                 let next = [
                     if missed { keys.due.min(keys.done + every) } else { keys.due },
                     if s.seated.is_empty() { keys.due } else { seats.due },
+                    if s.results.is_empty() { keys.due } else { results.due },
                     match (&s.shown, s.changed) {
                         (None, _) => keys.due,
                         // One that could not be told waits its turn.
@@ -294,15 +339,15 @@ impl Shared {
                 if missed && now >= next[0] {
                     keys.due = now;
                 }
-                if s.shown.is_some() && now >= next[2] {
+                if s.shown.is_some() && now >= next[3] {
                     list.due = now;
                 }
-                let wait = next.iter().min().expect("three").saturating_duration_since(now);
+                let wait = next.iter().min().expect("four").saturating_duration_since(now);
                 if !wait.is_zero() {
                     let _ = self.wake.wait_timeout(s, wait);
                     continue;
                 }
-                (s.shown.clone(), !s.seated.is_empty())
+                (s.shown.clone(), !s.seated.is_empty(), !s.results.is_empty())
             };
             let log = &self.config.log;
             if Instant::now() >= keys.due {
@@ -312,6 +357,10 @@ impl Shared {
             if seated && Instant::now() >= seats.due {
                 let r = self.check_seated(&http);
                 seats.did(r, every, again, log);
+            }
+            if reported && Instant::now() >= results.due {
+                let r = self.send_results(&http);
+                results.did(r, Duration::ZERO, again, log);
             }
             if let Some(shown) = shown
                 && Instant::now() >= list.due
@@ -428,10 +477,16 @@ impl Server {
         if wake {
             self.shared.wake.notify_all();
         }
-        let s = self.shared.lock();
+        let mut s = self.shared.lock();
         match r {
             Ok(p) if s.refused.get(&p.id).is_some_and(|at| p.since <= *at) => Err(code::REFUSED),
-            Ok(p) => Ok(p),
+            Ok(p) => {
+                if s.names.len() >= NAMES {
+                    s.names.clear();
+                }
+                s.names.insert(p.id.clone(), p.name.clone());
+                Ok(p)
+            }
             // It names a key that is not among those that came just now: there is no such key.
             Err(Bad::UnknownKey) if !s.keys.is_some_and(|at| at.elapsed() < self.shared.pace.every) => Err(code::WAIT),
             Err(_) => Err(code::REFUSED),
@@ -460,6 +515,30 @@ impl Server {
     /// The next player who may no longer play.
     pub fn gone(&self) -> Option<Player> {
         self.shared.lock().gone.pop_front()
+    }
+
+    /// A match's result, for a board that takes this server's word. `the_match`: another text for each match. The names in
+    /// the lines are not looked at: the passes said who they are, and one who brought none is left out.
+    pub fn report(&self, board: &str, the_match: &str, lines: Vec<Line>) -> i32 {
+        if !board_ok(board) || board.contains(':') || the_match.is_empty() || lines.len() > LINES {
+            return code::ARGUMENT;
+        }
+        let mut s = self.shared.lock();
+        let known = |l: Line| s.names.get(&l.id).map(|name| Line { name: name.clone(), ..l });
+        let lines = once(lines.into_iter().filter_map(known).collect());
+        if lines.is_empty() || !lines.iter().all(Line::good) {
+            return code::ARGUMENT;
+        }
+        if s.results.len() >= RESULTS {
+            return code::REFUSED;
+        }
+        // Whatever the game calls its matches: the service wants an id.
+        let id: String = Sha256::digest(the_match)[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let body = json!({"match": id, "lines": lines.iter().map(Line::json).collect::<Vec<_>>()});
+        s.results.push_back(Reported { board: board.into(), body });
+        drop(s);
+        self.shared.wake.notify_all();
+        code::WAIT
     }
 
     pub fn announce(&self, info: Info) -> i32 {

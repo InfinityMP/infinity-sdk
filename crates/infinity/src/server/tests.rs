@@ -31,6 +31,7 @@ impl Folder {
             key_file: self.0.join("server.key"),
             identity: services.into(),
             beholder: services.into(),
+            scores: services.into(),
             log: Log::default(),
         }
     }
@@ -294,4 +295,45 @@ fn the_server_is_listed_while_it_is_open() {
     let bye = told("withdraw");
     assert_eq!(bye.len(), 1);
     signed(&bye[0], "withdraw", &a.public_key);
+}
+
+#[test]
+fn results_are_signed_and_wait_while_the_leaderboards_are_away() {
+    let f = Folder::new("results");
+    let up = Arc::new(AtomicBool::new(false));
+    let its = up.clone();
+    let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
+        "GET /identity/v1/keys" => (200, keys("k1"), ""),
+        _ if its.load(SeqCst) => (200, json!({"state": "counts"}), ""),
+        _ => (503, json!({"error": {"code": "BUSY"}}), ""),
+    }));
+    let s = server(f.config(&url));
+    let line = |id: &str, score| Line { id: id.into(), name: String::new(), score, also: [2, 0, 0, 0], info: vec![] };
+    assert_eq!(s.report("kills", "1", vec![line("uid-Ann", 5)]), code::ARGUMENT, "nobody brought a pass");
+    for name in ["Ann", "Bob"] {
+        s.read(&pass_of(&network_key(), name, AT, 5000), 5000).unwrap();
+    }
+    for (board, the_match) in [("Kills", "1"), ("kills:month", "1"), ("kills", "")] {
+        assert_eq!(s.report(board, the_match, vec![line("uid-Ann", 5)]), code::ARGUMENT);
+    }
+    let lines = vec![line("uid-Ann", 1), line("uid-Bob", 7), line("made-up", 99), line("uid-Ann", 5)];
+    assert_eq!(s.report("kills", "round 1", lines), code::WAIT);
+    let told = || -> Vec<Seen> {
+        let line = "POST /v1/examplegame/kills/server-results";
+        seen.lock().unwrap().iter().filter(|x| x.line == line).cloned().collect()
+    };
+    until("it is sent again", || told().len() >= 2);
+    up.store(true, SeqCst);
+    until("it is taken", || s.shared.lock().results.is_empty());
+    let last = told().pop().unwrap();
+    let body = ask(&last);
+    let key = body["publicKey"].as_str().unwrap();
+    let head = last.head.lines().find(|h| h.to_ascii_lowercase().starts_with("infinity-signature:")).unwrap();
+    let signature = head.split_once(':').unwrap().1.trim();
+    assert_eq!(beholder_proto::verify(key, signature, "result", "examplegame", "kills", &last.body), Ok(()));
+    assert_eq!(body["to"], url.as_str());
+    let of = |n: usize| (body["lines"][n]["name"].as_str().unwrap(), body["lines"][n]["score"].as_i64().unwrap());
+    assert_eq!((of(0), of(1), body["lines"].as_array().unwrap().len()), (("Bob", 7), ("Ann", 5), 2));
+    let ids: Vec<_> = told().iter().map(|x| ask(x)["match"].clone()).collect();
+    assert!(ids.iter().all(|id| *id == ids[0] && id.as_str().unwrap().len() == 32), "the same each time: {ids:?}");
 }

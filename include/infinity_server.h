@@ -27,6 +27,7 @@ typedef struct InfinityServerConfig {
                                        and the network's keys are kept beside it */
     const char *identity;           /* NULL: Infinity */
     const char *beholder;           /* NULL: Infinity */
+    const char *scores;             /* NULL: Infinity */
     void (*log)(void *user, const char *line);
     void *user;
 } InfinityServerConfig;
@@ -75,14 +76,17 @@ typedef struct InfinityServerInfo {
 } InfinityServerInfo;
 INFINITY_API int infinity_announce(InfinityServer *server, const InfinityServerInfo *info);
 
-/* The result of a match, for a leaderboard that takes this server's word. match: another text for each match, so that a
- * result sent twice counts once. Players with an account of the server's own are left out. */
+/* The result of a match, for a leaderboard that takes this server's word (the board's keeper knows it by the id the log
+ * shows at the start). match: another text for each match, also after a restart: a result sent twice counts once.
+ * Players with an account of the server's own are left out, and so is one this server never checked a pass of. While the
+ * network does not answer it is kept and sent again, for as long as the server runs. */
 typedef struct InfinityServerResult {
     uint32_t size;
     uint32_t info_size;
     char id[64];                    /* InfinityPlayer.id */
     int64_t score;
-    uint8_t info[64];
+    int64_t also[4];                /* other numbers shown beside it, kept by the same rule (deaths, laps), or 0 */
+    uint8_t info[64];               /* the game's own, shown back in InfinityScore: the first info_size */
 } InfinityServerResult;
 INFINITY_API int infinity_server_report(InfinityServer *server, const char *board, const char *match,
                                         const InfinityServerResult *results, uint32_t count);

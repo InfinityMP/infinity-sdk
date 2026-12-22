@@ -1,7 +1,7 @@
 # A game server without the SDK
 
 What [`infinity_server.h`](../include/infinity_server.h) does, for a server in any language. You need HTTPS, JSON and
-Ed25519. `IDENTITY` and `BEHOLDER` are the network's two addresses.
+Ed25519. `IDENTITY`, `BEHOLDER` and `SCORES` are the network's addresses.
 
 ## 1. Check a player's pass
 
@@ -60,3 +60,30 @@ beholder-v2\nannounce\n<game>\n\n<body>
 
 When you close, `POST BEHOLDER/v2/<game>/withdraw` `{"publicKey","issuedAt"}`, signed the same way with `withdraw`. A
 server that just stops leaves the list after 90 seconds.
+
+## 4. Report scores
+
+For a leaderboard that takes your server's word. The board's keeper needs your server's id: its public key in base64url
+without padding, as the server list shows it.
+
+`POST SCORES/v1/<game>/<board>/server-results`
+
+```json
+{"to":"https://scores.example.net","publicKey":"<base64>","issuedAt":1800000000,"match":"6f1c0f6c1c8b4f0e9a37",
+ "lines":[{"id":"<uid>","name":"Peppy","score":12,"also":[3,0,0,0],"info":""}]}
+```
+
+- `to` is `SCORES` itself, so that nobody can use your result elsewhere.
+- `match` is 16 to 64 letters, digits, `-` or `_`, and another one for each match. A result sent twice counts once.
+- `id` and `name` are from the player's pass. At most 64 lines, and one for each player.
+- `also` has up to four more numbers, kept by the board's own rule, and `info` up to 64 bytes of your own, in base64. Both
+  may be left out.
+
+Send it with the header `Infinity-Signature`: the base64 of your key's signature of these bytes:
+
+```
+beholder-v2\nresult\n<game>\n<board>\n<body>
+```
+
+It answers `{"state":"counts"}`. After a 429 or a 5xx, wait and send it again with a new `issuedAt` and signature. Any other
+error stays: `{"error":{"code"}}` says why.

@@ -17,6 +17,7 @@ pub struct InfinityServerConfig {
     key_file: *const c_char,
     identity: *const c_char,
     beholder: *const c_char,
+    scores: *const c_char,
     log: Option<LogFn>,
     user: *mut c_void,
 }
@@ -44,6 +45,17 @@ pub struct InfinityPlayer {
 }
 // SAFETY: numbers and arrays of numbers, the size first.
 unsafe impl Given for InfinityPlayer {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityServerResult {
+    size: u32,
+    info_size: u32,
+    id: [u8; 64],
+    score: i64,
+    also: [i64; 4],
+    info: [u8; 64],
+}
 
 fn player(p: &Player) -> InfinityPlayer {
     InfinityPlayer { name: text(&p.name), id: text(&p.id), until: p.until as i64, ..InfinityPlayer::empty() }
@@ -92,6 +104,7 @@ pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfi
             key_file: key_file.into(),
             identity: service(c.identity, crate::IDENTITY, "INFINITY_IDENTITY"),
             beholder: service(c.beholder, crate::BEHOLDER, "INFINITY_BEHOLDER"),
+            scores: service(c.scores, crate::SCORES, "INFINITY_SCORES"),
             log: log.clone(),
         };
         match catch_unwind(AssertUnwindSafe(|| Server::open(config))) {
@@ -182,6 +195,33 @@ pub unsafe extern "C" fn infinity_announce(server: *const Server, info: *const I
     }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_server_report(
+    server: *const Server,
+    board: *const c_char,
+    the_match: *const c_char,
+    results: *const InfinityServerResult,
+    count: u32,
+) -> c_int {
+    // SAFETY: passed on; there are `count` results of the size the first one says.
+    unsafe {
+        let (Some(board), Some(the_match), Some(size)) = (read(board), read(the_match), size_of_theirs(results)) else {
+            return code::ARGUMENT;
+        };
+        if count as usize > scores::LINES {
+            return code::ARGUMENT;
+        }
+        let one = |n: usize| {
+            let r = results.cast::<u8>().add(n * size).cast::<InfinityServerResult>().read_unaligned();
+            let id = CStr::from_bytes_until_nul(&r.id).ok()?.to_str().ok()?.to_string();
+            let info = r.info[..r.info.len().min(r.info_size as usize)].to_vec();
+            Some(Line { id, name: String::new(), score: r.score, also: r.also, info })
+        };
+        let lines = (0..count as usize).filter_map(one).collect();
+        with(server, code::ARGUMENT, |s| s.report(board, the_match, lines))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,7 +230,8 @@ mod tests {
     fn the_header_says_the_same() {
         let c = same! {
             "infinity_server.h"
-            InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, log, user }
+            InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, scores, log, user }
+            InfinityServerResult { size, info_size, id, score, also, info }
             InfinityPlayer { size, name, id, until, own, zero }
             InfinityServerInfo { size, players, max_players, zero, name, region, details }
         };
@@ -209,6 +250,7 @@ mod tests {
             assert_eq!(infinity_entered(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_gone(none, std::ptr::null_mut()), 0);
             assert_eq!(infinity_announce(none, std::ptr::null()), code::ARGUMENT);
+            assert_eq!(infinity_server_report(none, c"b".as_ptr(), c"1".as_ptr(), std::ptr::null(), 0), code::ARGUMENT);
         }
     }
 }

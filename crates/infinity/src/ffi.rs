@@ -23,6 +23,7 @@ pub mod server;
 use crate::listing::Kind;
 use crate::rooms::{Came, Event, Info, Stage};
 use crate::run::{Infinity, Settings, Sign, Told};
+use crate::scores::{self, Line, Which};
 use crate::social::{Friend, Heard, Invite, State};
 use crate::token::Got;
 use crate::{Log, code};
@@ -40,7 +41,9 @@ const EV_PEER_JOINED: u32 = 6;
 const EV_PEER_LEFT: u32 = 7;
 const EV_PASS: u32 = 8;
 const EV_PLAY: u32 = 9;
+const EV_SCORES: u32 = 10;
 const EV_ASKED: u32 = 11;
+const EV_COUNTED: u32 = 12;
 
 #[repr(C)]
 pub struct InfinityConfig {
@@ -51,6 +54,7 @@ pub struct InfinityConfig {
     data_folder: *const c_char,
     identity: *const c_char,
     beholder: *const c_char,
+    scores: *const c_char,
     log: Option<LogFn>,
     user: *mut c_void,
 }
@@ -101,6 +105,33 @@ pub struct InfinityInvite {
     id: [u8; 64],
     from: [u8; 32],
     text: [u8; 128],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityResult {
+    pub size: u32,
+    pub peer: u32,
+    pub score: i64,
+    pub also: [i64; 4],
+    pub info: [u8; 64],
+    pub info_size: u32,
+    pub zero: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityScore {
+    pub size: u32,
+    pub place: u32,
+    pub score: i64,
+    pub also: [i64; 4],
+    pub when: i64,
+    pub me: u32,
+    pub info_size: u32,
+    pub name: [u8; 32],
+    pub id: [u8; 64],
+    pub info: [u8; 64],
 }
 
 #[repr(C)]
@@ -177,6 +208,8 @@ unsafe impl Given for InfinityAccount {}
 unsafe impl Given for InfinityFriend {}
 // SAFETY: as above.
 unsafe impl Given for InfinityInvite {}
+// SAFETY: as above.
+unsafe impl Given for InfinityScore {}
 // SAFETY: as above.
 unsafe impl Given for InfinityListing {}
 // SAFETY: as above.
@@ -316,7 +349,12 @@ pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut 
         let log = log_of(c.log, c.user);
         let folder = read(c.data_folder).unwrap_or(".");
         let mut settings = Settings::usual(game, version, folder.as_ref(), log);
-        for (given, usual) in [(c.identity, &mut settings.identity), (c.beholder, &mut settings.beholder)] {
+        let services = [
+            (c.identity, &mut settings.identity),
+            (c.beholder, &mut settings.beholder),
+            (c.scores, &mut settings.scores),
+        ];
+        for (given, usual) in services {
             if let Some(g) = read(given).filter(|g| !g.is_empty()) {
                 *usual = g.into();
             }
@@ -351,6 +389,13 @@ pub unsafe extern "C" fn infinity_poll(inf: *const Infinity, out: *mut InfinityE
             }
             Told::Social(Heard::Asked { name, error, text: t }) => {
                 (e.kind, e.name, e.error, e.text) = (EV_ASKED, text(&name), error, text(&t));
+            }
+            Told::Scores(h) => {
+                let (kind, board, error, words) = match h {
+                    scores::Heard::Rows { board, error, text } => (EV_SCORES, board, error, text),
+                    scores::Heard::Counted { board, error, text } => (EV_COUNTED, board, error, text),
+                };
+                (e.kind, e.id, e.error, e.text) = (kind, text(&board), error, text(&words));
             }
             Told::Play(what) if what.contains("://") => (e.kind, e.text) = (EV_PLAY, text(&what)),
             Told::Play(what) => (e.kind, e.id) = (EV_PLAY, text(&what)),
@@ -791,6 +836,86 @@ pub unsafe extern "C" fn infinity_server_pass(
     }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_report(
+    inf: *const Infinity,
+    board: *const c_char,
+    the_match: *const c_char,
+    results: *const InfinityResult,
+    count: u32,
+) -> c_int {
+    // SAFETY: passed on; there are `count` results of the size the first one says.
+    unsafe {
+        let (Some(board), Some(size)) = (read(board), size_of_theirs(results)) else { return code::ARGUMENT };
+        if count == 0 || count as usize > scores::LINES || (read(the_match).is_none() && !the_match.is_null()) {
+            return code::ARGUMENT;
+        }
+        with(inf, code::ARGUMENT, |i| {
+            let one = |n: usize| {
+                let r = results.cast::<u8>().add(n * size).cast::<InfinityResult>().read_unaligned();
+                // Somebody this game never met: the others tell of them.
+                let (id, name) = i.who_was(r.peer)?;
+                let info = r.info[..r.info.len().min(r.info_size as usize)].to_vec();
+                Some(Line { id, name, score: r.score, also: r.also, info })
+            };
+            i.report(board, read(the_match), (0..count as usize).filter_map(one).collect())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_scores_ask(
+    inf: *const Infinity,
+    board: *const c_char,
+    which: u32,
+    first: u32,
+    count: u32,
+) -> c_int {
+    let which = match which {
+        0 => Which::All,
+        1 => Which::Friends,
+        2 => Which::AroundMe,
+        _ => return code::ARGUMENT,
+    };
+    // SAFETY: passed on.
+    unsafe { with_text(inf, board, |i, b| i.scores_ask(b, which, first, count)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_scores(
+    inf: *const Infinity,
+    out: *mut InfinityScore,
+    cap: u32,
+    total: *mut u32,
+) -> c_int {
+    // SAFETY: passed on; the total is a place for a number, or null.
+    unsafe {
+        with(inf, code::ARGUMENT, |i| {
+            let ((rows, all), me) = (i.scores(), i.me().id);
+            if !total.is_null() {
+                total.write_unaligned(all);
+            }
+            let one = |r: scores::Row| {
+                let mut info = [0; 64];
+                info[..r.line.info.len()].copy_from_slice(&r.line.info);
+                InfinityScore {
+                    size: 0,
+                    place: r.place,
+                    score: r.line.score,
+                    also: r.line.also,
+                    when: r.when,
+                    me: (r.line.id == me).into(),
+                    info_size: r.line.info.len() as u32,
+                    name: text(&r.line.name),
+                    id: text(&r.line.id),
+                    info,
+                }
+            };
+            give_all(out, cap, rows.into_iter().map(one).collect())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,11 +971,13 @@ mod tests {
     fn the_header_says_the_same() {
         let c = same! {
             "infinity.h"
-            InfinityConfig { size, flags, game, version, data_folder, identity, beholder, log, user }
+            InfinityConfig { size, flags, game, version, data_folder, identity, beholder, scores, log, user }
             InfinityEvent { size, kind, error, peer, id, name, text }
             InfinityAccount { size, state, online, name, id, avatar_url, code, url, message }
             InfinityFriend { size, state, joinable, name, id, avatar_url, game, join }
             InfinityInvite { size, id, from, text }
+            InfinityResult { size, peer, score, also, info, info_size, zero }
+            InfinityScore { size, place, score, also, when, me, info_size, name, id, info }
             InfinityListing { size, kind, players, max_players, official, compatible, id, name, region, version, address, data, data_size }
             InfinityRoomInfo { size, max_players, players, hidden, name, data, data_size }
             InfinityRoom { size, state, me, peers, id, code, name, error }
@@ -879,7 +1006,11 @@ mod tests {
             ("INFINITY_EV_PEER_LEFT", EV_PEER_LEFT as i32),
             ("INFINITY_EV_PASS", EV_PASS as i32),
             ("INFINITY_EV_PLAY", EV_PLAY as i32),
+            ("INFINITY_EV_SCORES", EV_SCORES as i32),
             ("INFINITY_EV_ASKED", EV_ASKED as i32),
+            ("INFINITY_EV_COUNTED", EV_COUNTED as i32),
+            ("INFINITY_SCORES_FRIENDS", 1),
+            ("INFINITY_SCORES_AROUND_ME", 2),
         ] {
             numbers += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
         }
@@ -900,6 +1031,8 @@ mod tests {
             assert_eq!(infinity_friend_add(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_playing_on(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_friends(none, std::ptr::null_mut(), 5), code::ARGUMENT);
+            assert_eq!(infinity_report(none, c"b".as_ptr(), std::ptr::null(), std::ptr::null(), 1), code::ARGUMENT);
+            assert_eq!(infinity_scores(none, std::ptr::null_mut(), 5, std::ptr::null_mut()), code::ARGUMENT);
             assert_eq!(infinity_send(none, 0, std::ptr::null(), 5), code::ARGUMENT);
             assert_eq!(infinity_receive(none, std::ptr::null_mut(), std::ptr::null_mut(), 0), 0);
         }

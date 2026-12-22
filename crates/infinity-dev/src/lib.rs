@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A whole Infinity on this computer: the network's own Identity service, Beholder and relay, with made-up players who
-//! are signed in already, and a stand-in for Discord to sign in with. Everything listens on this computer alone, is kept in memory, and is gone when it stops.
+//! A whole Infinity on this computer: the network's own Identity service, Beholder, relay and leaderboards, with made-up
+//! players who are signed in already, and a stand-in for Discord to sign in with. Everything listens on this computer
+//! alone, is kept in memory, and is gone when it stops.
 
 mod discord;
 
@@ -11,6 +12,7 @@ use identity::http::{Accounts, NoSeats};
 use identity::provider::Provider;
 use identity::registry::Registry;
 use identity::token::Issuer;
+use infinity_scores::{boards::Boards, http::Service, store::Store};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,12 +34,35 @@ pub struct Ports {
     pub identity: u16,
     pub beholder: u16,
     pub relay: u16,
+    pub scores: u16,
 }
 
 impl Ports {
     /// The usual ones, so that `infinity-dev play` finds the network without being told.
-    pub const USUAL: Ports = Ports { identity: 7461, beholder: 7462, relay: 7463 };
+    pub const USUAL: Ports = Ports { identity: 7461, beholder: 7462, relay: 7463, scores: 7464 };
 }
+
+/// The leaderboards there are, unless the game has a file with its own: one of each kind. `GAME` is the game's id.
+const BOARDS: &str = r#"
+[[board]]           # the players of a room report who won
+game = "GAME"
+id = "wins"
+word = "players"
+keep = "sum"
+periods = ["ever", "month", "week"]
+
+[[board]]           # the game's server reports, whichever it is
+game = "GAME"
+id = "ranked"
+word = "server"
+keep = "sum"
+servers = ["*"]
+
+[[board]]           # a player's own best, alone
+game = "GAME"
+id = "best"
+word = "player"
+"#;
 
 /// What the game lists: its players' rooms, or its servers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +74,7 @@ pub enum Lists {
 pub struct Network {
     pub identity: String,
     pub beholder: String,
+    pub scores: String,
     folder: PathBuf,
     accounts: Accounts,
     _ports: std::net::UdpSocket,
@@ -61,6 +87,11 @@ pub fn accounts(folder: &Path, player: &str) -> PathBuf {
 
 fn err(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{what}: {e}")
+}
+
+/// Where the leaderboards keep their key.
+pub fn scores_folder(folder: &Path) -> PathBuf {
+    folder.join("scores")
 }
 
 /// FNV-1a 64.
@@ -106,6 +137,19 @@ impl Network {
         folder: &Path,
         ports: Ports,
     ) -> Result<Network, String> {
+        Network::with_boards(game, lists, players, folder, ports, &BOARDS.replace("GAME", game)).await
+    }
+
+    /// The same with these leaderboards, as `infinity-scores` reads them.
+    pub async fn with_boards(
+        game: &str,
+        lists: Lists,
+        players: &[String],
+        folder: &Path,
+        ports: Ports,
+        boards: &str,
+    ) -> Result<Network, String> {
+        let boards = Boards::read(boards)?;
         let registry = Registry::open(None, &[], 365).map_err(|e| e.to_string())?;
         let clock = identity::http::system_clock();
         for name in players {
@@ -144,7 +188,23 @@ impl Network {
                 state.dir().sweep(now);
             }
         });
-        Ok(Network { identity, beholder, folder: folder.into(), accounts, _ports: held })
+
+        let (listener, scores) = listen(ports.scores).await?;
+        std::fs::create_dir_all(scores_folder(folder)).map_err(err("the leaderboards' folder"))?;
+        let who = infinity::server::Server::open(infinity::server::Config {
+            game: "scores".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            address: scores.clone(),
+            key_file: scores_folder(folder).join("scores.key"),
+            identity: identity.clone(),
+            beholder: beholder.clone(),
+            ..Default::default()
+        })?;
+        let store = Store::in_memory().map_err(|e| e.to_string())?;
+        let service = Service::new(boards, store, &scores, Box::new(move |pass| who.check(pass)));
+        tokio::spawn(service.clone().decide());
+        serve(listener, service.router());
+        Ok(Network { identity, beholder, scores, folder: folder.into(), accounts, _ports: held })
     }
 
     /// Bans a player, or lets them play again. False: there is no such player, or nothing to change.
@@ -171,6 +231,7 @@ impl Network {
             folder: data.into(),
             identity: self.identity.clone(),
             beholder: self.beholder.clone(),
+            scores: self.scores.clone(),
             accounts: Some(accounts(&self.folder, player)),
             ..Default::default()
         }

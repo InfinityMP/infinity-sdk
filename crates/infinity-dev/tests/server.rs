@@ -5,6 +5,7 @@ use infinity::code;
 use infinity::listing::Kind;
 use infinity::rooms::Event;
 use infinity::run::{Infinity, Sign, Told};
+use infinity::scores::{Heard, Line, Row, Which};
 use infinity::server::{Config, Info, Meta, MetaValue, Server};
 use infinity::token::Got;
 use infinity_dev::{Lists, Network, Ports};
@@ -47,6 +48,7 @@ fn server(name: &str, address: &str) -> (Server, Lines) {
         key_file: folder(name).join("server.key"),
         identity: network().identity.clone(),
         beholder: network().beholder.clone(),
+        scores: network().scores.clone(),
         log: infinity::Log::new(move |l| to.lock().unwrap().push(l.into())),
     };
     (Server::open(config).unwrap(), lines)
@@ -102,6 +104,34 @@ fn a_player_comes_in_until_they_are_banned() {
     assert_eq!(s.check(&p), Err(code::REFUSED));
     let log = log.lock().unwrap().join("\n");
     assert!(log.contains("Ann may no longer play: BANNED") && !log.contains("nplnid1"), "{log}");
+}
+
+#[test]
+fn a_servers_results_are_on_its_board() {
+    let ((s, log), cid) = (server("scores", AT), player("Cid"));
+    let p = pass(&cid, AT);
+    let who = until("the keys", || s.check(&p).ok());
+    let line = |id: &str, score| Line { id: id.into(), name: String::new(), score, also: [3, 0, 0, 0], info: vec![] };
+    // Sent twice, it counts once. The next match is another one.
+    for (the_match, score) in [("1", 7), ("1", 7), ("2", 4)] {
+        assert_eq!(s.report("ranked", the_match, vec![line(&who.id, score), line("nobody", 99)]), code::WAIT);
+    }
+    until("both matches", || {
+        assert_eq!(cid.scores_ask("ranked", Which::All, 1, 10), code::WAIT);
+        until("the rows", || match cid.poll()? {
+            Told::Scores(Heard::Rows { error, text, .. }) => {
+                (error == code::OK).then_some(()).or_else(|| panic!("{text}"))
+            }
+            _ => None,
+        });
+        let (rows, total) = cid.scores();
+        let is = |r: &Row| (r.place, r.line.name.as_str(), r.line.score, r.line.also[0]) == (1, "Cid", 11, 6);
+        (total == 1 && is(&rows[0])).then_some(())
+    });
+    assert_eq!(s.report("best", "1", vec![line(&who.id, 5)]), code::WAIT);
+    until("the board that is not a server's", || {
+        log.lock().unwrap().join("\n").contains("NOT_THE_SERVERS").then_some(())
+    });
 }
 
 #[test]

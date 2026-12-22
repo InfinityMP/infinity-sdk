@@ -14,9 +14,10 @@ mod browser;
 use abi::*;
 use infinity::rooms::{Came, Event, HOST, Info, PLAYERS, Rooms, Stage, stand_in, stands_for};
 use infinity::run::{Infinity, Settings, Sign, Told};
+use infinity::scores::{self, LINES, Line, ROWS, Which, board_ok};
 use infinity::token::Got;
 use infinity::{Log, code, listing};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::net::SocketAddrV4;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -35,6 +36,9 @@ const SILENT: Duration = Duration::from_secs(120);
 const LAST_WORDS: Duration = Duration::from_secs(1);
 /// A game that talks to them for longer than this is not done with them.
 const TALKS_ON: Duration = Duration::from_secs(5);
+
+/// Questions for leaderboards that wait for their turn.
+const QUESTIONS: usize = 32;
 
 /// The game's table, as it gave it.
 struct Game(NetplayGame);
@@ -59,6 +63,18 @@ enum Tell {
     JoinRoom(Shown),
     JoinFailed(u32, u32),
     JoinServer(String),
+    /// None: they could not be had.
+    Scores(u32, Option<(Vec<scores::Row>, u32)>),
+}
+
+/// The game wants rows of a leaderboard. They are asked for one after the other.
+struct Question {
+    request: u32,
+    board: String,
+    which: Which,
+    first: u32,
+    count: u32,
+    asked: bool,
 }
 
 /// The game is done with somebody: a player who left, or a room.
@@ -123,6 +139,7 @@ struct State {
     server: Option<String>,
     /// The player asked for a sign-in, and this is what became of it.
     signing_in: Option<SignIn>,
+    questions: VecDeque<Question>,
     /// Said by `outbound`, for the next tick.
     later: Vec<Tell>,
 }
@@ -195,6 +212,29 @@ fn as_rooms(all: &[Shown], f: impl FnOnce(&[NetplayRoom])) {
     f(&all.iter().zip(&names).map(one).collect::<Vec<_>>());
 }
 
+/// The same for the rows of a leaderboard. `me`: the player's account.
+fn as_scores(all: &[scores::Row], me: &str, f: impl FnOnce(&[NetplayScore])) {
+    let one = |r: &scores::Row| {
+        let mut s = NetplayScore {
+            size: size_of::<NetplayScore>() as u32,
+            place: r.place,
+            score: r.line.score,
+            also: r.line.also,
+            when: r.when,
+            name: [0; 48],
+            id: [0; 64],
+            info: [0; 64],
+            info_size: r.line.info.len() as u32,
+            me: (r.line.id == me).into(),
+        };
+        put(&mut s.name, &r.line.name);
+        put(&mut s.id, &r.line.id);
+        s.info[..r.line.info.len()].copy_from_slice(&r.line.info);
+        s
+    };
+    f(&all.iter().map(one).collect::<Vec<_>>());
+}
+
 impl Provider {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -233,6 +273,15 @@ impl Provider {
                     Tell::JoinServer(at) => {
                         let at = c(&at);
                         g.join_server.iter().for_each(|f| f(g.ctx, at.as_ptr()));
+                    }
+                    Tell::Scores(request, None) => {
+                        g.scores_found.iter().for_each(|f| f(g.ctx, request, std::ptr::null(), 0, 0));
+                    }
+                    Tell::Scores(request, Some((rows, total))) => {
+                        let me = self.infinity().map(|i| i.me().id).unwrap_or_default();
+                        as_scores(&rows, &me, |r| {
+                            g.scores_found.iter().for_each(|f| f(g.ctx, request, r.as_ptr(), r.len() as u32, total));
+                        });
                     }
                 }
             }
@@ -291,15 +340,63 @@ impl Provider {
                     let room = inf.with(|r, _| r.room());
                     self.moved(&mut s, &inf, room.stage, room.error, &mut tell);
                 }
+                Told::Scores(scores::Heard::Rows { error, text, .. }) => {
+                    if error != code::OK {
+                        self.log.line(&format!("the leaderboard could not be had: {text}"));
+                    }
+                    if let Some(q) = s.questions.pop_front_if(|q| q.asked) {
+                        tell.push(Tell::Scores(q.request, (error == code::OK).then(|| inf.scores())));
+                    }
+                }
+                Told::Scores(scores::Heard::Counted { board, error, text }) => {
+                    if error != code::OK {
+                        self.log.line(&format!("the result does not count on the leaderboard {board}: {text}"));
+                    }
+                }
                 // The game sees who comes and goes in its own protocol, and asks for a pass again.
                 Told::Room(Event::Joined { .. } | Event::Left { .. } | Event::Pass { .. }) | Told::Social(_) => {}
             }
         }
         self.part(&mut s, &inf);
+        self.ask_scores(&mut s, &inf, &mut tell);
 
         drop(s);
         self.tell(tell);
         self.flush(&inf);
+    }
+
+    fn ask_scores(&self, s: &mut State, inf: &Infinity, tell: &mut Vec<Tell>) {
+        while let Some(q) = s.questions.front_mut().filter(|q| !q.asked && inf.looked()) {
+            q.asked = inf.scores_ask(&q.board, q.which, q.first, q.count) == code::WAIT;
+            if !q.asked {
+                tell.push(Tell::Scores(q.request, None));
+                s.questions.pop_front();
+            }
+        }
+    }
+
+    /// False: there is nothing to ask, and no answer comes.
+    pub fn scores(&self, request: u32, board: &str, which: Which, first: u32, count: u32) -> bool {
+        let mut s = self.lock();
+        let Some(inf) = s.inf.clone() else { return false };
+        let may = !inf.looked() || inf.me().sign == Sign::In;
+        if !may || !board_ok(board) || !(1..=ROWS).contains(&count) || s.questions.len() >= QUESTIONS {
+            return false;
+        }
+        s.questions.push_back(Question { request, board: board.into(), which, first, count, asked: false });
+        true
+    }
+
+    pub fn report(&self, board: &str, the_match: Option<&str>, lines: Vec<Line>) {
+        let Some(inf) = self.infinity() else { return };
+        let why = match inf.report(board, the_match, lines) {
+            code::OK | code::WAIT => return,
+            code::SIGNED_OUT => "nobody is signed in to Infinity",
+            code::GONE => "the game was in no room of Infinity's",
+            code::REFUSED => "too many results wait already",
+            _ => "the game reported something Infinity cannot carry",
+        };
+        self.log.line(&format!("the result does not go to the leaderboard {board}: {why}"));
     }
 
     /// The next step of a sign-in the game asked for.
@@ -781,6 +878,50 @@ unsafe extern "C" fn server(user: *mut c_void, address: *const c_char, out: *mut
     }
 }
 
+unsafe extern "C" fn report(
+    user: *mut c_void,
+    board: *const c_char,
+    the_match: *const c_char,
+    results: *const NetplayScore,
+    count: u32,
+) {
+    // SAFETY: as above; there are `count` results of the size the first one says.
+    unsafe {
+        ours(user, (), |p| {
+            let (Some(board), Some(first)) = (read(board), given(results)) else { return };
+            let text = |b: &[u8]| CStr::from_bytes_until_nul(b).ok().and_then(|t| t.to_str().ok()).unwrap_or("").into();
+            let size = first.size as usize;
+            let one = |n: usize| {
+                let r = results.cast::<u8>().add(n * size).cast::<NetplayScore>().read_unaligned();
+                // The player here needs no name.
+                let (name, id) = if r.me != 0 { Default::default() } else { (text(&r.name), text(&r.id)) };
+                let info = r.info[..r.info.len().min(r.info_size as usize)].to_vec();
+                Line { id, name, score: r.score, also: r.also, info }
+            };
+            if (1..=LINES).contains(&(count as usize)) {
+                p.report(board, read(the_match), (0..count as usize).map(one).collect());
+            }
+        })
+    }
+}
+
+unsafe extern "C" fn scores(
+    user: *mut c_void,
+    request: u32,
+    board: *const c_char,
+    which: u32,
+    first: u32,
+    count: u32,
+) -> c_int {
+    let which = match which {
+        1 => Which::Friends,
+        2 => Which::AroundMe,
+        _ => Which::All,
+    };
+    // SAFETY: as above.
+    unsafe { ours(user, 0, |p| read(board).is_some_and(|b| p.scores(request, b, which, first, count)).into()) }
+}
+
 fn game_log(g: &NetplayGame) -> Log {
     let game = Game(*g);
     Log::new(move |line| {
@@ -821,8 +962,8 @@ pub fn provider(game: NetplayGame, settings: Settings, browser: fn(&str)) -> Opt
         outbound: rooms.then_some(outbound),
         server: (game.shape & SERVER != 0).then_some(server),
         playing_on: Some(playing_on),
-        report: None,
-        scores: None,
+        report: Some(report),
+        scores: Some(scores),
     })))
 }
 

@@ -63,7 +63,12 @@ struct Heard {
     join: Option<Found>,
     failed: Vec<(NetplayAddress, u32)>,
     server: Option<String>,
+    /// The request, the rows (None: they could not be had) and how many players the board has.
+    scores: Vec<(u32, Option<Vec<Score>>, u32)>,
 }
+
+/// Place, name, score, another number, whether it is the player here.
+type Score = (u32, String, i64, i64, bool);
 
 /// What the plugin's calls reach.
 struct Inner {
@@ -114,6 +119,14 @@ unsafe extern "C" fn join_failed(ctx: *mut c_void, host: NetplayAddress, why: u3
 unsafe extern "C" fn join_server(ctx: *mut c_void, address: *const c_char) {
     unsafe { inner(ctx).heard.lock().unwrap().server = Some(text(address)) }
 }
+unsafe extern "C" fn scores_found(ctx: *mut c_void, request: u32, rows: *const NetplayScore, count: u32, total: u32) {
+    let one = |r: &NetplayScore| {
+        let name = CStr::from_bytes_until_nul(&r.name).unwrap().to_str().unwrap().to_string();
+        (r.place, name, r.score, r.also[0], r.me == 1)
+    };
+    let all = (!rows.is_null()).then(|| unsafe { std::slice::from_raw_parts(rows, count as usize) });
+    unsafe { inner(ctx) }.heard.lock().unwrap().scores.push((request, all.map(|a| a.iter().map(one).collect()), total));
+}
 unsafe extern "C" fn send(ctx: *mut c_void, data: *const u8, length: u32, to: NetplayAddress) -> c_int {
     let data = unsafe { std::slice::from_raw_parts(data, length as usize) };
     unsafe { inner(ctx) }.socket.send_to(data, SocketAddrV4::new(to.ip.into(), to.port)).is_ok().into()
@@ -154,7 +167,7 @@ impl Game {
             join_failed: Some(join_failed),
             send: Some(send),
             join_server: Some(join_server),
-            scores_found: None,
+            scores_found: Some(scores_found),
         };
         let net = infinity_netplay::provider(table, settings, |url| PAGES.lock().unwrap().push(url.into())).unwrap();
         Game { inner, net }
@@ -255,6 +268,29 @@ impl Game {
         unreachable!()
     }
 
+    /// Each result: a player's name, their id, whether it is the player here, and the score.
+    fn report(&self, board: &CStr, the_match: Option<&CStr>, results: &[(&str, &str, bool, i64)]) {
+        let one = |(name, id, me, score): &(&str, &str, bool, i64)| {
+            empty(|s: &mut NetplayScore| {
+                (s.size, s.score, s.me) = (size_of::<NetplayScore>() as u32, *score, (*me).into());
+                s.also[0] = 1;
+                s.name[..name.len()].copy_from_slice(name.as_bytes());
+                s.id[..id.len()].copy_from_slice(id.as_bytes());
+            })
+        };
+        let all: Vec<_> = results.iter().map(one).collect();
+        let the_match = the_match.map_or(std::ptr::null(), CStr::as_ptr);
+        unsafe { self.net.report.unwrap()(self.net.user, board.as_ptr(), the_match, all.as_ptr(), all.len() as u32) };
+    }
+
+    fn scores(&self, request: u32, board: &CStr) -> Option<(Option<Vec<Score>>, u32)> {
+        if unsafe { self.net.scores.unwrap()(self.net.user, request, board.as_ptr(), 0, 1, 10) } == 0 {
+            return None;
+        }
+        self.until("the scores", |g| g.inner.heard.lock().unwrap().scores.iter().any(|s| s.0 == request));
+        self.inner.heard.lock().unwrap().scores.pop().map(|s| (s.1, s.2))
+    }
+
     fn stop(&self) {
         unsafe { self.net.stop.unwrap()(self.net.user) };
     }
@@ -317,6 +353,45 @@ fn a_game_finds_a_room_and_plays_in_it() {
         ann.frame();
         g.failed() == [(room.host, GONE)]
     });
+    ann.stop();
+    bob.stop();
+}
+
+#[test]
+fn a_match_is_on_the_leaderboard() {
+    let (ann, bob) = (Game::new(7), Game::new(8));
+    ann.host("Third room", 1, false);
+    let room = bob.find("Third room");
+    let from = meet(&ann, &bob, room.host);
+    // One game knows the other player by id, the other by name.
+    let (_, bobs_id, _) = ann.admit(from).unwrap();
+    ann.report(c"wins", Some(c"1"), &[("", "", true, 3), ("", &bobs_id, false, 5)]);
+    bob.report(c"wins", Some(c"1"), &[("Gamer-7", "", false, 3), ("", "", true, 5)]);
+    let all = [(1, "Gamer-8".to_string(), 5, 1, true), (2, "Gamer-7".to_string(), 3, 1, false)];
+    let start = Instant::now();
+    for request in 1.. {
+        match bob.scores(request, c"wins") {
+            Some((Some(rows), 2)) => {
+                assert_eq!(rows, all);
+                break;
+            }
+            Some((Some(rows), 0)) => assert_eq!(rows, [], "nobody yet"),
+            other => panic!("{other:?}"),
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{:#?}", bob.inner.heard.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // Alone, with nothing said of who it is.
+    ann.report(c"best", None, &[("", "", false, 12)]);
+    for request in 1.. {
+        if ann.scores(request, c"best").unwrap() == (Some(vec![(1, "Gamer-7".to_string(), 12, 1, true)]), 1) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "{:#?}", ann.inner.heard.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(ann.scores(900, c"nothing"), Some((None, 0)), "there is no such board");
+    assert_eq!(ann.scores(901, c"Not a board"), None);
     ann.stop();
     bob.stop();
 }

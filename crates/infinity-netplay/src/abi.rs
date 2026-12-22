@@ -62,6 +62,7 @@ pub struct NetplayScore {
     pub size: u32,
     pub place: u32,
     pub score: i64,
+    pub also: [i64; 4],
     pub when: i64,
     pub name: [u8; 48],
     pub id: [u8; 64],
@@ -139,7 +140,7 @@ mod tests {
             NetplayRoom { size, players, max_players, hidden, name, data, data_size, host }
             NetplayPlayer { size, proven, name, id }
             NetplayServer { size, ready, address, pass }
-            NetplayScore { size, place, score, when, name, id, info, info_size, me }
+            NetplayScore { size, place, score, also, when, name, id, info, info_size, me }
             NetplayGame { size, version, ctx, id, build, shape, max_players, data_folder, log, player_changed, rooms_found, join_room, join_failed, send, join_server, scores_found }
             NetplayProvider { size, version, user, name, start, stop, tick, player, open_page, search, hosting, admit, left, inbound, outbound, server, playing_on, report, scores }
         };
@@ -155,6 +156,8 @@ mod tests {
             ("NETPLAY_PASS", PASS as u32),
             ("NETPLAY_TAKEN", TAKEN as u32),
             ("NETPLAY_REPLACED", REPLACED as u32),
+            ("NETPLAY_SCORES_FRIENDS", 1),
+            ("NETPLAY_SCORES_AROUND_ME", 2),
         ] {
             c += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
         }

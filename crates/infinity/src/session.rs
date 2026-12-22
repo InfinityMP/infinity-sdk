@@ -5,10 +5,11 @@
 //! Manners: a refused sign-in is not repeated for a minute (a wrong PIN for fifteen: tries are counted), a service that
 //! does not answer is asked again after 5 s, doubling to 2 minutes, and `Retry-After` is honoured.
 
-use crate::Log;
 use crate::account::{self, Account, Lookup};
 use crate::http::{Http, Method, QUICK, Reply};
+use crate::{Log, code};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -50,6 +51,24 @@ impl Trouble {
         }
     }
 
+    /// As in `infinity.h`.
+    pub fn error(&self) -> i32 {
+        match self {
+            Trouble::SignedOut => code::SIGNED_OUT,
+            Trouble::Unreachable { .. } => code::OFFLINE,
+            Trouble::Refused { .. } => code::REFUSED,
+        }
+    }
+
+    /// It is worth asking again: the service is away, or busy.
+    pub fn passes(&self) -> bool {
+        match self {
+            Trouble::SignedOut => false,
+            Trouble::Unreachable { .. } => true,
+            Trouble::Refused { code, .. } => ["RATE_LIMITED", "BUSY", "STORE"].contains(&code.as_str()),
+        }
+    }
+
     /// How long to wait before asking again.
     pub fn retry(&self) -> Duration {
         match self {
@@ -58,6 +77,9 @@ impl Trouble {
         }
     }
 }
+
+/// How long a pass for one of the network's services is used. It is good for ten minutes.
+const PASS_FOR: Duration = Duration::from_secs(300);
 
 /// A session: `number` grows with every sign-in.
 #[derive(Clone, PartialEq, Eq)]
@@ -79,6 +101,8 @@ struct Inner {
     misses: u32,
     /// The game ends: nobody signs in again.
     over: bool,
+    /// By the service they are for: the sign-in they are of, the pass, and since when.
+    passes: HashMap<String, (u64, String, Instant)>,
 }
 
 pub struct Session {
@@ -290,15 +314,50 @@ impl Session {
         }
     }
 
+    /// A request to another service, or of one, with a pass made out to `place`.
+    pub fn call_with_pass(
+        &self,
+        place: &str,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, Trouble> {
+        let body = body.map(Value::to_string);
+        loop {
+            let number = self.signed()?.number;
+            let good = |p: &&(u64, String, Instant)| p.0 == number && p.2.elapsed() < PASS_FOR;
+            let kept = self.lock().passes.get(place).filter(good).map(|p| p.1.clone());
+            let (pass, is_new) = match kept {
+                Some(p) => (p, false),
+                None => (self.token_for(place)?, true),
+            };
+            let auth = format!("Bearer {pass}");
+            if is_new {
+                self.lock().passes.insert(place.into(), (number, pass, Instant::now()));
+            }
+            let bytes = body.as_ref().map(|b| b.as_bytes());
+            match self.http.send(method, url, &[("Authorization", &auth)], bytes, QUICK) {
+                Ok(r) if r.ok() => return Ok(r.body),
+                Ok(r) => {
+                    if r.status == 401 {
+                        self.lock().passes.remove(place);
+                        if !is_new {
+                            continue;
+                        }
+                    }
+                    return Err(refused(&r));
+                }
+                Err(e) => {
+                    self.log.line(&format!("{} does not answer: {e}", url.split('?').next().unwrap_or(url)));
+                    return Err(Trouble::Unreachable { retry: Duration::from_secs(5) });
+                }
+            }
+        }
+    }
+
     /// The friends and their accounts: `{"friendAccounts": [{"name", "uid"}]}`.
     pub fn friend_accounts(&self) -> Result<Value, Trouble> {
-        let auth = format!("Bearer {}", self.token_for(crate::token::SELF)?);
-        let r = self.http.send(Method::Get, &self.url("/friends/names"), &[("Authorization", &auth)], None, QUICK);
-        match r {
-            Ok(r) if r.ok() => Ok(r.body),
-            Ok(r) => Err(refused(&r)),
-            Err(e) => Err(self.miss(&mut self.lock(), &e)),
-        }
+        self.call_with_pass(crate::token::SELF, Method::Get, &self.url("/friends/names"), None)
     }
 
     /// The Identity Provider's public keys (no sign-in needed).
@@ -326,6 +385,7 @@ pub(crate) mod tests {
     use crate::account::Secret;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::Arc;
+    use std::sync::atomic::Ordering::SeqCst;
 
     /// What a made-up service saw: the method and path, the headers, the body.
     #[derive(Clone, Debug)]
@@ -412,6 +472,27 @@ pub(crate) mod tests {
         assert!(asked.head.contains("Bearer t") && String::from_utf8_lossy(&asked.body).contains(".invalid"));
         s.end();
         assert_eq!(count(&seen, "DELETE /identity/v1/presence"), 1);
+    }
+
+    #[test]
+    fn one_pass_serves_a_service_until_it_is_refused() {
+        let refuse = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let left = refuse.clone();
+        let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
+            "GET /scores" if left.load(SeqCst) > 0 => {
+                left.fetch_sub(1, SeqCst);
+                (401, json!({"error": {"code": "TOKEN_INVALID"}}), "")
+            }
+            _ => (200, json!({"token": "nplnid1.a.b", "name": "Ann"}), ""),
+        }));
+        let s = Session::with_reader(Log::default(), Http::default(), &url, Box::new(ann));
+        let ask = || s.call_with_pass("https://scores.example.net", Method::Get, &format!("{url}/scores"), None);
+        let passes = || count(&seen, "POST /identity/v1/tokens");
+        assert!((0..3).all(|_| ask().is_ok()) && passes() == 1);
+        refuse.store(1, SeqCst);
+        assert!(ask().is_ok() && passes() == 2, "with a new one it works");
+        refuse.store(2, SeqCst);
+        assert!(ask().is_err() && passes() == 3, "a new one that is refused is not tried again");
     }
 
     #[test]

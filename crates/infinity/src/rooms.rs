@@ -192,6 +192,8 @@ struct Guest {
 
 struct Hosting {
     key: RoomKey,
+    /// Told to those who are in: the names of the matches played here are made from it.
+    secret: [u8; 16],
     code: String,
     info: Info,
     id: String,
@@ -252,6 +254,14 @@ enum Place {
     Inside(Inside),
 }
 
+/// Everybody who was in the room, or in the last one: a match may end with its room, and players leave before it does.
+#[derive(Default)]
+struct Met {
+    me: u32,
+    secret: [u8; 16],
+    all: BTreeMap<u32, (String, String)>,
+}
+
 /// A line that is over, while its other end may not know.
 struct Farewell {
     line: Line,
@@ -277,6 +287,7 @@ pub struct Rooms {
     farewells: Vec<Farewell>,
     /// The numbers of lines that ended, and until when they are kept.
     past: VecDeque<(u32, Instant)>,
+    met: Met,
     out: VecDeque<(Vec<u8>, SocketAddrV4)>,
     events: VecDeque<Event>,
     inbox: VecDeque<(u32, Vec<u8>)>,
@@ -374,20 +385,23 @@ impl<'a> Reader<'a> {
 struct PlayersAre {
     number: u32,
     me: u32,
+    secret: [u8; 16],
     pass: String,
     all: BTreeMap<u32, Other>,
 }
 
 fn read_players(message: &[u8]) -> Option<PlayersAre> {
     let mut r = Reader(message);
-    let (number, me, n) = (r.long()?, r.short()?, r.short()?);
+    let (number, me) = (r.long()?, r.short()?);
+    let secret = r.take(16)?.try_into().ok()?;
+    let n = r.short()?;
     let pass = String::from_utf8(r.take(n as usize)?.to_vec()).ok()?;
     let mut all = BTreeMap::new();
     for _ in 0..r.short()?.min(PLAYERS) {
         let who = r.short()?;
         all.insert(who, Other { name: r.text(31)?, id: r.text(63)? });
     }
-    Some(PlayersAre { number, me, pass, all })
+    Some(PlayersAre { number, me, secret, pass, all })
 }
 
 impl Hosting {
@@ -404,6 +418,7 @@ impl Hosting {
         let mut m = vec![PLAYERS_ARE];
         m.extend(self.number.to_be_bytes());
         m.extend((you as u16).to_be_bytes());
+        m.extend(self.secret);
         m.extend((pass.len() as u16).to_be_bytes());
         m.extend(pass.as_bytes());
         let guests = self.guests.iter().filter(|(n, g)| g.ready && **n != you).map(|(n, g)| (*n, &g.player));
@@ -441,6 +456,7 @@ impl Rooms {
             error: 0,
             farewells: Vec::new(),
             past: VecDeque::new(),
+            met: Met::default(),
             out: VecDeque::new(),
             events: VecDeque::new(),
             inbox: VecDeque::new(),
@@ -632,8 +648,11 @@ impl Rooms {
         self.passes.get(&audience(&key.public(), Side::Host), now.at);
         let code = listing::code(&key.public());
         self.log.line(&format!("opening room {code}"));
+        let secret = line::random();
+        self.met = Met { me: HOST, secret, all: BTreeMap::new() };
         self.place = Place::Host(Hosting {
             key,
+            secret,
             code,
             info,
             id: String::new(),
@@ -730,6 +749,29 @@ impl Rooms {
             }),
             _ => None,
         }
+    }
+
+    /// The name and account of a player of this room, or of the last one, also when they left. None: nobody of that
+    /// number. 0 is nobody's, and ours is not known here either.
+    pub fn who_was(&self, peer: u32) -> Option<(&str, &str)> {
+        self.met.all.get(&peer).map(|(name, id)| (name.as_str(), id.as_str()))
+    }
+
+    /// The names and accounts of all of them.
+    pub fn all_who_were(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.met.all.values().map(|(name, id)| (name.as_str(), id.as_str()))
+    }
+
+    /// Our number in this room, or in the last one. 0: there was none.
+    pub fn number(&self) -> u32 {
+        self.met.me
+    }
+
+    /// What the network knows a match of this room by, or of the last one: only its players can make it. None: there
+    /// was no room.
+    pub fn match_id(&self, text: &str) -> Option<String> {
+        let digest = Sha256::new().chain_update(b"infinity/match\n").chain_update(self.met.secret).chain_update(text);
+        (self.met.me != 0).then(|| digest.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect())
     }
 
     /// The others in the room.
@@ -984,6 +1026,7 @@ impl Rooms {
                 if !g.ready {
                     g.ready = true;
                     let name = g.player.name.clone();
+                    self.met.all.insert(peer, (name.clone(), g.player.id.clone()));
                     let how = if g.relayed { " through the relay" } else { "" };
                     self.log.line(&format!("{name} is in the room{how}"));
                     self.events.push_back(Event::Joined { peer, name });
@@ -1124,6 +1167,8 @@ impl Rooms {
         let mut others = p.all;
         others.remove(&p.me);
         others.insert(HOST, Other { name: host.name, id: host.id });
+        let all = others.iter().map(|(n, o)| (*n, (o.name.clone(), o.id.clone()))).collect();
+        self.met = Met { me: p.me, secret: p.secret, all };
         // The game hears of the room before it hears of the players in it.
         self.room_event(code::OK, "");
         for (peer, o) in &others {
@@ -1192,6 +1237,7 @@ impl Rooms {
                     for (peer, o) in p.all {
                         if let Entry::Vacant(place) = i.others.entry(peer) {
                             self.events.push_back(Event::Joined { peer, name: o.name.clone() });
+                            self.met.all.insert(peer, (o.name.clone(), o.id.clone()));
                             place.insert(o);
                         }
                     }

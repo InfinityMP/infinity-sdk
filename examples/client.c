@@ -51,6 +51,12 @@ int main(int argc, char **argv) {
                         snprintf(address, sizeof address, "%s", all[i].address);
                 if (!address[0]) printf("No server is open.\n");
             }
+            if (e.kind == INFINITY_EV_SCORES && !e.error) {
+                InfinityScore rows[3] = {{.size = sizeof rows[0]}};
+                int n = infinity_scores(inf, rows, 3, NULL);
+                for (int i = 0; i < n && i < 3; i++)
+                    printf("%u. %s, %lld said\n", rows[i].place, rows[i].name, (long long)rows[i].score);
+            }
             if (e.kind == INFINITY_EV_PASS && e.error) printf("No pass for %s: %d\n", e.text, (int)e.error);
         }
         if (address[0] && !found && !(found = look_up(address, &at))) return 1;
@@ -67,6 +73,7 @@ int main(int argc, char **argv) {
             if (!found || !same_address(&from, &at)) continue;
             if (!strncmp(d, "in ", 3) && !in++) {
                 printf("In, as %s\n", d + 3);
+                infinity_scores_ask(inf, "ranked", INFINITY_SCORES_ALL, 1, 3);
                 udp_send(sock, &at, "say", "hello");
             }
             if (!strncmp(d, "text ", 5)) printf("%s\n", d + 5);

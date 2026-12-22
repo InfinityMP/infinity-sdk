@@ -86,9 +86,10 @@ typedef struct NetplayScore {
     uint32_t size;
     uint32_t place;            /* 1 is the best. 0 in a result */
     int64_t score;
+    int64_t also[4];           /* other numbers shown beside it (deaths, laps), or 0 */
     int64_t when;              /* Unix seconds. 0 in a result */
     char name[48];
-    char id[64];               /* NetplayPlayer.id */
+    char id[64];               /* NetplayPlayer.id. Where a result has none, the name says who it is */
     uint8_t info[64];          /* the game's own, carried as it is: the first info_size */
     uint32_t info_size;
     uint32_t me;               /* 1: the player on this computer */
@@ -125,7 +126,7 @@ typedef struct NetplayGame {
     /* The player chose this server outside the game: play there. */
     void (*join_server)(void *ctx, const char *address);
 
-    /* The answer to scores: these rows, of total players on the board. total 0 and no rows: it could not be had. */
+    /* The answer to scores: these rows, of total players on the board. rows NULL: they could not be had. */
     void (*scores_found)(void *ctx, uint32_t request, const NetplayScore *rows, uint32_t count, uint32_t total);
 } NetplayGame;
 
@@ -183,8 +184,9 @@ typedef struct NetplayProvider {
     void (*playing_on)(void *user, const char *address);
 
     /* Leaderboards, whatever the shape */
-    /* A match ended like this. In a room every player's game reports the whole result, with the same text for match:
-     * the provider decides from that what counts. */
+    /* A match ended like this. In a room every player's game reports the whole result, with the same text for match, and
+     * another for each match in this room: the provider decides from that what counts. It may be reported when the room
+     * is closed, but before the next one. match NULL: the player played alone, and results is their own line. */
     void (*report)(void *user, const char *board, const char *match, const NetplayScore *results, uint32_t count);
     /* Up to 100 rows from this place on, answered with NetplayGame.scores_found and the same request. which:
      * NETPLAY_SCORES_*. 0: there are no leaderboards. */

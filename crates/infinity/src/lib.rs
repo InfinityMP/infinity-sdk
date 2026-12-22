@@ -3,7 +3,7 @@
 //!
 //! - [`rooms`]: everything about a room, as pure logic: it is fed time, datagrams and answers, and says what to send.
 //! - [`run`]: the threads around it: one for the socket and time, one for Beholder, two for the Identity service.
-//! - [`signin`], [`social`]: a sign-in from inside the game; friends and invitations.
+//! - [`signin`], [`social`], [`scores`]: a sign-in from inside the game; friends and invitations; leaderboards.
 //! - [`ffi`]: the C functions.
 //! - [`line`]: the encrypted line between two players; [`token`]: the passes that prove who they are.
 //! - [`server`]: the other side: a game's own server.
@@ -16,6 +16,7 @@ pub mod line;
 pub mod listing;
 pub mod rooms;
 pub mod run;
+pub mod scores;
 pub mod server;
 pub mod session;
 pub mod signin;
@@ -24,9 +25,10 @@ pub mod token;
 
 use std::sync::Arc;
 
-/// Infinity's Identity service, and its list of rooms and servers.
+/// Infinity's Identity service, its list of rooms and servers, and its leaderboards.
 pub const IDENTITY: &str = "https://id.infinitymp.dev";
 pub const BEHOLDER: &str = "https://beholder.infinitymp.dev";
+pub const SCORES: &str = "https://scores.infinitymp.dev";
 /// The Identity service's first name: never asked, but accounts are kept under it and passes may still name it.
 const FIRST_IDENTITY: &str = "https://id.anarqz.dev";
 
@@ -80,4 +82,12 @@ impl Default for Log {
     fn default() -> Log {
         Log::new(|_| ())
     }
+}
+/// Keeps a file for this program alone, for as long as it is open. Whoever ended just now may hold it for a moment
+/// longer: on Linux, a program that it had started and that has not begun yet does.
+pub(crate) fn lock_file(file: &std::fs::File) -> bool {
+    (0..6).any(|n| {
+        std::thread::sleep(std::time::Duration::from_millis(if n == 0 { 0 } else { 20 }));
+        file.try_lock().is_ok()
+    })
 }

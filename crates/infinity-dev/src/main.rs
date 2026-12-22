@@ -3,7 +3,7 @@
 
 use infinity::run::{Infinity, Settings};
 use infinity::token::Got;
-use infinity_dev::{ATTRIBUTION, Lists, Network, PLAYERS, Ports, accounts, answers};
+use infinity_dev::{ATTRIBUTION, Lists, Network, PLAYERS, Ports, accounts, answers, scores_folder};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -17,6 +17,9 @@ A whole Infinity on this computer, for testing a game with nobody else and no ac
 
   infinity-dev servers <game> [player ...]
       The same, for a game that lists servers and not its players' rooms.
+
+      Either has three leaderboards: wins, which a room's players report, ranked, which any server reports, and best,
+      for playing alone. When there is an infinity-boards.toml where you start it, it has those boards instead.
 
   infinity-dev play <player> <program> [argument ...]
       Starts a program as one of the players. Nothing in the program changes: it is signed in to this network.
@@ -39,6 +42,9 @@ const NOBODY: &str = "new";
 fn folder() -> PathBuf {
     std::env::temp_dir().join("infinity-dev")
 }
+
+/// The game's own leaderboards.
+const BOARDS: &str = "infinity-boards.toml";
 
 /// What is typed into the network's window.
 fn listen_to_keys(n: Network) {
@@ -65,9 +71,19 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
     }
     let run = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     run.block_on(async {
-        let n = Network::start(game, lists, &players, &folder(), Ports::USUAL).await?;
+        let n = match std::fs::read_to_string(BOARDS) {
+            Ok(b) => {
+                let n = Network::with_boards(game, lists, &players, &folder(), Ports::USUAL, &b).await;
+                n.map_err(|e| format!("{BOARDS}: {e}"))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Network::start(game, lists, &players, &folder(), Ports::USUAL).await?
+            }
+            Err(e) => return Err(format!("{BOARDS}: {e}")),
+        };
         println!("Infinity on this computer, for {game}.\n  players   {}", players.join(", "));
-        println!("  identity  {}\n  beholder  {}\n\n{ATTRIBUTION}\n\nCtrl-C stops it.", n.identity, n.beholder);
+        println!("  identity  {}\n  beholder  {}\n  scores    {}", n.identity, n.beholder, n.scores);
+        println!("\n{ATTRIBUTION}\n\nCtrl-C stops it.");
         listen_to_keys(n);
         tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
     })?;
@@ -75,31 +91,41 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
     for p in players.iter().map(String::as_str).chain([NOBODY]) {
         let _ = std::fs::remove_dir_all(accounts(&folder(), p));
     }
+    let _ = std::fs::remove_dir_all(scores_folder(&folder()));
     let _ = std::fs::remove_dir(folder());
     Ok(())
 }
 
-/// Where the network is, and this player's account file.
-fn running(player: &str) -> Result<(String, String, PathBuf), String> {
-    let (Some(identity), Some(beholder)) = (answers(Ports::USUAL.identity), answers(Ports::USUAL.beholder)) else {
-        return Err("start the network first: infinity-dev network <game>".into());
-    };
+/// What a game is told of the network when it is started as this player: names and values for its environment.
+fn running(player: &str) -> Result<Vec<(&'static str, String)>, String> {
+    let p = Ports::USUAL;
+    let mut all = Vec::new();
+    for (name, port) in
+        [("INFINITY_IDENTITY", p.identity), ("INFINITY_BEHOLDER", p.beholder), ("INFINITY_SCORES", p.scores)]
+    {
+        let at = answers(port).ok_or("start the network first: infinity-dev network <game>")?;
+        all.push((name, at));
+    }
     let dir = accounts(&folder(), player);
     if player.eq_ignore_ascii_case(NOBODY) {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     }
-    if dir.is_dir() { Ok((identity, beholder, dir)) } else { Err(format!("there is no player {player}")) }
+    if !dir.is_dir() {
+        return Err(format!("there is no player {player}"));
+    }
+    all.push(("INFINITY_ACCOUNTS_DIR", dir.to_str().ok_or("the temporary folder's name cannot be read")?.into()));
+    Ok(all)
 }
 
 fn pass(player: &str, server: &str) -> Result<(), String> {
-    let (identity, beholder, dir) = running(player)?;
+    let [identity, beholder, _, dir] = &running(player)?[..] else { unreachable!() };
     let s = Settings {
         game: "pass".into(),
         version: "1".into(),
-        folder: dir.clone(),
-        identity,
-        beholder,
-        accounts: Some(dir),
+        folder: PathBuf::from(&dir.1),
+        identity: identity.1.clone(),
+        beholder: beholder.1.clone(),
+        accounts: Some(PathBuf::from(&dir.1)),
         ..Settings::default()
     };
     let inf = Infinity::open(s).ok_or("it cannot be opened")?;
@@ -122,14 +148,8 @@ fn pass(player: &str, server: &str) -> Result<(), String> {
 }
 
 fn play(player: &str, program: &str, arguments: &[String]) -> Result<ExitCode, String> {
-    let (identity, beholder, dir) = running(player)?;
-    let status = Command::new(program)
-        .args(arguments)
-        .env("INFINITY_ACCOUNTS_DIR", dir)
-        .env("INFINITY_IDENTITY", identity)
-        .env("INFINITY_BEHOLDER", beholder)
-        .status()
-        .map_err(|e| format!("{program}: {e}"))?;
+    let status =
+        Command::new(program).args(arguments).envs(running(player)?).status().map_err(|e| format!("{program}: {e}"))?;
     Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
 }
 

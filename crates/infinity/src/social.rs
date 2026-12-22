@@ -266,6 +266,12 @@ impl Social {
         self.friends.clone()
     }
 
+    /// The accounts of the friends. None: not known yet.
+    pub fn ids(&self) -> Option<Vec<String>> {
+        let known = self.listed.is_some() && !self.ids_due;
+        known.then(|| self.friends.iter().map(|f| f.id.clone()).filter(|id| !id.is_empty()).collect())
+    }
+
     pub fn invites(&mut self, now: Instant) -> Vec<Invite> {
         self.invites.retain(|i| now.duration_since(i.at) < INVITE_FOR);
         self.invites.clone()
@@ -371,12 +377,7 @@ impl Social {
     pub fn failed(&mut self, work: &Work, t: &Trouble, now: Instant) {
         match work {
             Work::Act(a) => {
-                let error = match t {
-                    Trouble::SignedOut => code::SIGNED_OUT,
-                    Trouble::Unreachable { .. } => code::OFFLINE,
-                    Trouble::Refused { .. } => code::REFUSED,
-                };
-                self.heard.push_back(Heard::Asked { name: a.name().into(), error, text: words(t) });
+                self.heard.push_back(Heard::Asked { name: a.name().into(), error: t.error(), text: words(t) })
             }
             _ => self.rest = Some(now + t.retry()),
         }

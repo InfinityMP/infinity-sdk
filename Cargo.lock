@@ -920,6 +920,7 @@ dependencies = [
  "identity",
  "infinity",
  "infinity-netplay",
+ "infinity-scores",
  "serde",
  "serde_json",
  "tokio",
@@ -931,6 +932,22 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "infinity",
+]
+
+[[package]]
+name = "infinity-scores"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "beholder-proto",
+ "ed25519-dalek",
+ "infinity",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
 ]
 
 [[package]]

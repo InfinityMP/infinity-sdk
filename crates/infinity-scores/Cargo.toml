@@ -1,0 +1,24 @@
+# The network's leaderboards: one service for every game. Not part of a game.
+[package]
+name = "infinity-scores"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Not MIT like the SDK: it is one of the network's servers (LICENSE here).
+license = "AGPL-3.0-or-later"
+description = "Leaderboards for every game on the network."
+
+[dependencies]
+infinity.workspace = true
+beholder-proto.workspace = true
+base64.workspace = true
+serde_json.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+axum = "0.7"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

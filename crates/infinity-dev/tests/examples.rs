@@ -70,6 +70,7 @@ impl Program {
             .env("INFINITY_ACCOUNTS_DIR", accounts(accounts_in, player))
             .env("INFINITY_IDENTITY", &network.identity)
             .env("INFINITY_BEHOLDER", &network.beholder)
+            .env("INFINITY_SCORES", &network.scores)
             .env_remove("NETPLAY_PROVIDER")
             .env_remove("INFINITY_PLAY")
             .stdin(Stdio::null())
@@ -166,6 +167,17 @@ fn a_server_and_its_players() {
     // Their game ends without a word.
     drop(bob);
     ann.says("Bob left");
+    // What the server reported then is on the board when he comes back.
+    let start = Instant::now();
+    loop {
+        let bob = Program::start(&client, &[&address], "Bob", n, &at);
+        bob.says("Bob: hello");
+        std::thread::sleep(Duration::from_millis(500));
+        if bob.lines.lock().unwrap().iter().any(|l| l == "1. Bob, 1 said") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{:#?}", bob.lines.lock().unwrap());
+    }
 }
 
 #[test]

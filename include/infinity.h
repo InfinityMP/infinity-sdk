@@ -66,6 +66,7 @@ typedef struct InfinityConfig {
     const char *data_folder;        /* a folder this game may write to: it keeps a small key there */
     const char *identity;           /* NULL: Infinity. Another network's Identity service, or infinity-dev's */
     const char *beholder;           /* NULL: Infinity. The same, for the list of rooms and servers */
+    const char *scores;             /* NULL: Infinity. The same, for the leaderboards */
     void (*log)(void *user, const char *line); /* may be NULL; may come from any thread; never holds a secret */
     void *user;
 } InfinityConfig;
@@ -92,9 +93,11 @@ enum {                              /* InfinityEvent.kind                 and wh
     INFINITY_EV_PLAY = 9,           /* go there: chosen outside the game, or by infinity_join. id (give it to infinity_join),
                                        or text: a server's address. It can be anybody's server: a game that plays on its
                                        own ones only checks it first */
-    INFINITY_EV_SCORES = 10,        /* infinity_scores has the rows of the board in text, or error */
-    INFINITY_EV_ASKED = 11          /* infinity_friend_add, infinity_friend_remove or infinity_invite is done, or error:
+    INFINITY_EV_SCORES = 10,        /* infinity_scores has the rows of the board in id, or error */
+    INFINITY_EV_ASKED = 11,         /* infinity_friend_add, infinity_friend_remove or infinity_invite is done, or error:
                                        name (whom), text (how it went, in words for the player) */
+    INFINITY_EV_COUNTED = 12        /* this player's part of a result counts on the board in id, or error: text (why it
+                                       does not) */
 };
 
 typedef struct InfinityEvent {
@@ -301,16 +304,19 @@ INFINITY_API int infinity_playing_on(Infinity *inf, const char *address);
 /* ---- Leaderboards --------------------------------------------------------------------------------------------- */
 
 /* A game's boards are set up once, with the game: each has an id ("laps-canyon"), what is better (more or less), what is
- * kept of a player (the best, the sum or the last), whether it starts anew each week or month, and whose word counts:
+ * kept of a player (the best, the sum or the last), for how long (ever, a month, a week, or several of them), and whose
+ * word counts:
  *   the server's    a game with its own server: infinity_server_report. The surest
  *   the players'    a room's match: every player's game reports the whole result, and a player's line counts when more
- *                   than half of the others say the same. So one player with a changed game gains nothing
+ *                   than half of the others say the same. So one player with a changed game gains nothing, but friends
+ *                   who cheat together can: for a board that matters, take a server
  *   the player's    playing alone: nobody can check it, and the board says so */
 
 typedef struct InfinityResult {
     uint32_t size;
     uint32_t peer;                  /* INFINITY_ME, or another player in the room */
     int64_t score;
+    int64_t also[4];                /* other numbers shown beside it, kept by the same rule (deaths, laps), or 0 */
     uint8_t info[64];               /* the game's own, shown back in InfinityScore (car, map): the first info_size */
     uint32_t info_size;
     uint32_t zero;
@@ -318,9 +324,11 @@ typedef struct InfinityResult {
 
 enum { INFINITY_ME = 0 };
 
-/* This is how it ended. In a room, every player's game calls it with the same players and scores. match: the same text in
- * each of them, and another for each match in this room ("3"); NULL when playing alone. It is kept and sent again while
- * the network does not answer. */
+/* This is how it ended. In a room, every player's game calls it with the same players and scores, those who left before
+ * the end among them if they should count; it may still do so when the room is closed. match: the same text in each of
+ * them, and another for each match in this room ("3"); NULL when playing alone. One of the results is this player's.
+ * INFINITY_EV_COUNTED says what became of it, at the latest 90 seconds after the first player's game reported. While the
+ * network does not answer it is kept and sent again, for as long as the game runs. */
 INFINITY_API int infinity_report(Infinity *inf, const char *board, const char *match, const InfinityResult *results,
                                  uint32_t count);
 
@@ -328,6 +336,7 @@ typedef struct InfinityScore {
     uint32_t size;
     uint32_t place;                 /* 1 is the best; players with the same score share a place */
     int64_t score;
+    int64_t also[4];
     int64_t when;                   /* Unix seconds */
     uint32_t me;                    /* 1: this player */
     uint32_t info_size;
@@ -338,7 +347,10 @@ typedef struct InfinityScore {
 
 enum { INFINITY_SCORES_ALL = 0, INFINITY_SCORES_FRIENDS = 1, INFINITY_SCORES_AROUND_ME = 2 };
 
-/* Asks for up to 100 rows of a board, from this place on (1 is the top): INFINITY_EV_SCORES when they are there. */
+/* Asks for up to 100 rows of a board: INFINITY_EV_SCORES when they are there. first: from this row on (1 is the top).
+ * INFINITY_SCORES_FRIENDS: this player and their friends, with their places among each other. INFINITY_SCORES_AROUND_ME:
+ * this player in the middle, and first is not looked at. A board that is kept for a month or a week too shows that by
+ * "kills:month", "kills:last-month", "kills:week" or "kills:last-week". */
 INFINITY_API int infinity_scores_ask(Infinity *inf, const char *board, uint32_t which, uint32_t first, uint32_t count);
 /* The rows last asked for, and how many players the whole board has (total may be NULL). */
 INFINITY_API int infinity_scores(Infinity *inf, InfinityScore *out, uint32_t cap, uint32_t *total);

@@ -4,15 +4,18 @@
 //! - one thread has the socket and the time: it reads datagrams, sends what is to be sent, and moves [`Rooms`] on;
 //! - one asks Beholder: rooms listed and found, paths made;
 //! - one asks the Identity service: the sign-in, passes, its keys;
-//! - one asks it about friends and invitations, so that a slow answer there holds nobody up at a room's door.
+//! - one asks it about friends and invitations, and the leaderboards' service, so that a slow answer there holds nobody
+//!   up at a room's door.
 
 use crate::http::{Http, Method, QUICK};
+use crate::line::random;
 use crate::rooms::{Came, Event, Now, Rooms, stand_in, stands_for};
+use crate::scores::{self, Ask, Line, Report, Scores, Which};
 use crate::session::{Session, Trouble};
 use crate::signin::{SignIn, Step};
 use crate::social::{self, Act, Friend, Heard, Invite, Social, Work};
 use crate::token::{Player, SELF};
-use crate::{BEHOLDER, IDENTITY, Log, code};
+use crate::{BEHOLDER, IDENTITY, Log, SCORES, code};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use beholder_client::engine::{Done, IncomingJoin, Job, JoinAnswer, RelayPass, STUN_HOSTS};
@@ -47,6 +50,8 @@ pub struct Settings {
     pub folder: PathBuf,
     pub identity: String,
     pub beholder: String,
+    /// The leaderboards.
+    pub scores: String,
     /// Another folder for the account file every Infinity game shares.
     pub accounts: Option<PathBuf>,
     /// To try the relay on one network.
@@ -68,6 +73,7 @@ impl Settings {
             folder: folder.into(),
             identity: set("INFINITY_IDENTITY").unwrap_or_else(|| IDENTITY.into()),
             beholder: set("INFINITY_BEHOLDER").unwrap_or_else(|| BEHOLDER.into()),
+            scores: set("INFINITY_SCORES").unwrap_or_else(|| SCORES.into()),
             accounts: None,
             force_relay: set("INFINITY_FORCE_RELAY").as_deref() == Some("1"),
             leave_invitations: false,
@@ -116,6 +122,7 @@ enum Wish {
 pub enum Told {
     Account,
     Social(Heard),
+    Scores(scores::Heard),
     Room(Event),
     /// The player chose this outside the game: a room's id or code, or a server's address.
     Play(String),
@@ -131,6 +138,7 @@ struct Core {
     play: Option<String>,
     wishes: VecDeque<Wish>,
     social: Social,
+    scores: Scores,
     socket: Option<Arc<UdpSocket>>,
     /// The game has a socket of its own.
     theirs: bool,
@@ -146,6 +154,7 @@ struct Shared {
     /// The network thread may go on: it waits here when the socket is the game's.
     net: Condvar,
     game: String,
+    scores: String,
     start: Instant,
 }
 
@@ -187,7 +196,7 @@ fn room_key(folder: &Path, log: &Log) -> (SigningKey, Option<File>) {
         log.line("the data folder cannot be written to: this game's room key is for this run only");
         return (new(), None);
     };
-    if file.try_lock().is_err() {
+    if !crate::lock_file(&file) {
         return (new(), None);
     }
     let mut text = String::new();
@@ -226,6 +235,7 @@ impl Infinity {
             play: s.play.map(|p| social::place_at(&p).unwrap_or(p)),
             wishes: VecDeque::new(),
             social: Social::new(&s.game).leaving_invites(s.leave_invitations),
+            scores: Scores::default(),
             socket: None,
             theirs: false,
             stop: false,
@@ -236,6 +246,7 @@ impl Infinity {
             friends: Condvar::new(),
             net: Condvar::new(),
             game: s.game.clone(),
+            scores: crate::base(&s.scores),
             start: Instant::now(),
         });
         let (jobs, todo) = channel();
@@ -356,6 +367,65 @@ impl Infinity {
         self.social(|s, _| s.playing_on(address))
     }
 
+    /// This is how it ended. `the_match`: what its players call it, the same in each of their games; None: the player
+    /// played alone. One of the lines is the player's own: with their account or name, or with neither. A line of
+    /// somebody who was not in the room is left out.
+    pub fn report(&self, board: &str, the_match: Option<&str>, lines: Vec<Line>) -> i32 {
+        let mut c = self.shared.lock();
+        if c.me.sign != Sign::In {
+            return code::SIGNED_OUT;
+        }
+        let (me, alone) = ((c.me.name.clone(), c.me.id.clone()), the_match.is_none());
+        let Some(id) = the_match.map_or_else(|| Some(social::hex(&random::<16>())), |text| c.rooms.match_id(text))
+        else {
+            return code::GONE;
+        };
+        let who = |l: Line| {
+            let is = |name: &str, id: &str| match l.id.as_str() {
+                "" => name.eq_ignore_ascii_case(&l.name),
+                theirs => theirs == id,
+            };
+            let mine = is(&me.0, &me.1) || l.id.is_empty() && l.name.is_empty();
+            let others = c.rooms.all_who_were().filter(|_| !alone);
+            let (name, id) =
+                if mine { Some((me.0.as_str(), me.1.as_str())) } else { others.into_iter().find(|(n, i)| is(n, i)) }?;
+            Some(Line { name: name.into(), id: id.into(), ..l })
+        };
+        let lines = scores::once(lines.into_iter().filter_map(who).collect());
+        if !lines.iter().any(|l| l.id == me.1) {
+            return code::ARGUMENT;
+        }
+        let r = c.scores.report(Report { board: board.into(), id, lines }, Instant::now());
+        self.shared.friends.notify_all();
+        r
+    }
+
+    /// The account and name of a player of this room, or of the last one. 0, or our own number: the player here.
+    pub fn who_was(&self, peer: u32) -> Option<(String, String)> {
+        let c = self.shared.lock();
+        if peer == 0 || peer == c.rooms.number() {
+            return Some((c.me.id.clone(), c.me.name.clone()));
+        }
+        c.rooms.who_was(peer).map(|(name, id)| (id.into(), name.into()))
+    }
+
+    pub fn scores_ask(&self, board: &str, which: Which, first: u32, count: u32) -> i32 {
+        let mut c = self.shared.lock();
+        if c.me.sign != Sign::In {
+            return code::SIGNED_OUT;
+        }
+        let r = c.scores.ask(Ask { board: board.into(), which, first: first.max(1), count });
+        self.shared.friends.notify_all();
+        r
+    }
+
+    /// The rows last asked for, and how many players the board has.
+    pub fn scores(&self) -> (Vec<scores::Row>, u32) {
+        let c = self.shared.lock();
+        let (rows, total) = c.scores.rows();
+        (rows.to_vec(), total)
+    }
+
     /// Goes where a listing, a friend or an invitation is, or to the room with this code. A server is told to the game
     /// ([`Told::Play`]): it connects there itself.
     pub fn join(&self, id_or_code: &str) -> i32 {
@@ -399,6 +469,9 @@ impl Infinity {
             Some(Heard::Me) => return Some(Told::Account),
             Some(h) => return Some(Told::Social(h)),
             None => {}
+        }
+        if let Some(h) = c.scores.news() {
+            return Some(Told::Scores(h));
         }
         c.rooms.next_event().map(Told::Room)
     }
@@ -670,6 +743,7 @@ fn ask_identity(shared: &Shared, session: &Session) {
             }
             if me.sign != Sign::In || (!me.id.is_empty() && !c.me.id.is_empty() && c.me.id != me.id) {
                 c.social.forget();
+                c.scores.forget();
             }
             if !c.looked || c.me != me {
                 (c.looked, c.me, c.account_changed) = (true, me, true);
@@ -767,47 +841,106 @@ fn ask_friends(shared: &Shared, session: &Session) {
             c.me.sign == Sign::In && c.me.online
         };
         let number = if online { session.signed().map(|s| s.number).ok() } else { None };
-        let work = {
+        let job = {
             let mut c = shared.lock();
-            let here = c.rooms.here();
-            let work = number.map(|n| c.social.work(n, here.as_ref(), Instant::now()));
-            let wait = match work {
-                Some(Work::Wait(until)) => until.saturating_duration_since(Instant::now()).min(FRIENDS_LOOK),
-                None => FRIENDS_LOOK,
-                Some(_) => Duration::ZERO,
-            };
-            if !wait.is_zero() {
-                if !c.stop {
-                    let _ = shared.friends.wait_timeout(c, wait);
+            let job = number.map_or(Err(FRIENDS_LOOK), |n| c.next(n, Instant::now()));
+            match job {
+                Ok(job) => job,
+                Err(wait) => {
+                    if !c.stop {
+                        let _ = shared.friends.wait_timeout(c, wait.min(FRIENDS_LOOK));
+                    }
+                    continue;
                 }
-                continue;
             }
-            work
         };
-        let (Some(work), Some(number)) = (work, number) else { continue };
-        let answer = do_work(session, &work, &shared.game);
+        let answer = match &job {
+            Next::Social(work) => do_work(session, work, &shared.game),
+            Next::Scores(work, ids) => ask_scores(session, work, ids, &format!("{}/v1/{}", shared.scores, shared.game)),
+        };
         let (mut c, now) = (shared.lock(), Instant::now());
         // Somebody else may have signed in meanwhile: this is not for them.
         if c.me.sign != Sign::In {
             continue;
         }
+        let number = number.unwrap_or_default();
         let s = &mut c.social;
-        match (&work, answer) {
-            (Work::Act(a), Ok(v)) => s.done(a, &v),
-            (Work::Tell(place), Ok(_)) => s.told(number, place.clone()),
-            (Work::List, Ok(v)) => s.list(&v, now),
-            (Work::Ids, Ok(v)) => s.accounts(&v),
-            (Work::Invites, Ok(v)) => s.invited(&v, now),
-            (Work::Wait(_), Ok(_)) => {}
-            (work, Err(t)) => {
-                // What it does not take, it does not take the next time either.
-                if let (Work::Tell(place), Trouble::Refused { .. }) = (work, &t) {
-                    s.told(number, place.clone());
+        match job {
+            Next::Scores(work, _) => c.scores.answered(&work, answer, now),
+            Next::Social(work) => match (&work, answer) {
+                (Work::Act(a), Ok(v)) => s.done(a, &v),
+                (Work::Tell(place), Ok(_)) => s.told(number, place.clone()),
+                (Work::List, Ok(v)) => s.list(&v, now),
+                (Work::Ids, Ok(v)) => s.accounts(&v),
+                (Work::Invites, Ok(v)) => s.invited(&v, now),
+                (Work::Wait(_), Ok(_)) => {}
+                (work, Err(t)) => {
+                    // What it does not take, it does not take the next time either.
+                    if let (Work::Tell(place), Trouble::Refused { .. }) = (work, &t) {
+                        s.told(number, place.clone());
+                    }
+                    s.failed(work, &t, now);
                 }
-                s.failed(work, &t, now);
-            }
+            },
         }
     }
+}
+
+/// What the friends' thread does.
+enum Next {
+    Social(Work),
+    /// With the accounts of the player and their friends, for the rows that are about them.
+    Scores(scores::Work, Vec<String>),
+}
+
+impl Core {
+    /// What the friends' thread does next in this sign-in. Err: nothing for so long.
+    fn next(&mut self, sign_in: u64, now: Instant) -> Result<Next, Duration> {
+        let here = self.rooms.here();
+        let until = match self.scores.work(now) {
+            Ok(scores::Work::Rows(a)) if a.which == Which::Friends => match self.social.ids() {
+                Some(mut ids) => {
+                    ids.push(self.me.id.clone());
+                    return Ok(Next::Scores(scores::Work::Rows(a), ids));
+                }
+                // Who they are is asked first.
+                None => None,
+            },
+            // Played alone before the network said who this is.
+            Ok(scores::Work::Send(_)) if self.me.id.is_empty() => Some(now + Duration::from_secs(1)),
+            Ok(mut work) => {
+                if let scores::Work::Send(r) = &mut work {
+                    r.lines.iter_mut().filter(|l| l.id.is_empty()).for_each(|l| l.id = self.me.id.clone());
+                }
+                return Ok(Next::Scores(work, Vec::new()));
+            }
+            Err(until) => until,
+        };
+        match self.social.work(sign_in, here.as_ref(), now) {
+            Work::Wait(at) => Err(until.map_or(at, |u| u.min(at)).saturating_duration_since(now)),
+            work => Ok(Next::Social(work)),
+        }
+    }
+}
+
+/// `at`: the game's boards.
+fn ask_scores(session: &Session, work: &scores::Work, ids: &[String], at: &str) -> Result<Value, Trouble> {
+    let (method, path, body) = match work {
+        scores::Work::Send(r) => {
+            let lines: Vec<Value> = r.lines.iter().map(Line::json).collect();
+            (Method::Post, format!("{}/results", r.board), Some(json!({"match": r.id, "lines": lines})))
+        }
+        scores::Work::Became(board, id) => (Method::Get, format!("{board}/results/{id}"), None),
+        scores::Work::Rows(Ask { board, which, first, count }) => match which {
+            Which::All => (Method::Get, format!("{board}?first={first}&count={count}"), None),
+            Which::AroundMe => (Method::Get, format!("{board}?around=me&count={count}"), None),
+            Which::Friends => {
+                (Method::Post, format!("{board}/among?first={first}&count={count}"), Some(json!({"ids": ids})))
+            }
+        },
+    };
+    let place = at.split("/v1/").next().unwrap_or(at);
+    session.call_with_pass(place, method, &format!("{at}/{path}"), body.as_ref())
 }
 
 fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble> {

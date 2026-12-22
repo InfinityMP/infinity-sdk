@@ -7,8 +7,8 @@ servers, and leaderboards. It knows nothing about any game, so it fits all of th
 
 | | |
 | --- | --- |
-| **Works** | Signing in, from the game or the Infinity Launcher. Friends and invitations, across rooms and servers. Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Servers: who a player is, the list, and word of players who may no longer play. Games with their own socket. The `netplay.h` plugin, for all of that |
-| **Not yet** | Leaderboards, a server's own accounts |
+| **Works** | Signing in, from the game or the Infinity Launcher. Friends and invitations, across rooms and servers. Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Servers: who a player is, the list, and word of players who may no longer play. Leaderboards. Games with their own socket. The `netplay.h` plugin, for all of that |
+| **Not yet** | A server's own accounts |
 
 A function that isn't written yet isn't in the library, so your linker tells you. It runs on Windows and Linux, the Steam
 Deck included.
@@ -32,8 +32,8 @@ always did.
 - **Rooms.** One player hosts and the others join, from the list, by a code or by invitation. Players connect directly
   when their routers allow it, else through a relay. Every packet is encrypted, and every name is proven.
 - **Servers.** Yours appears in the list, and a pass tells it who each player is, even while Infinity is down.
-- **Leaderboards.** Your server reports the scores, or the players of a room do, and then a score counts only when most of
-  the others agree.
+- **Leaderboards**, for ever, by the month or by the week, among everybody or among friends. Your server reports the
+  scores, or the players of a room do, and then a score counts only when most of the others agree.
 
 Players come in with their Infinity account. A server that wants name-and-PIN accounts of its own can turn them on. They
 are off unless you ask for them.
@@ -83,6 +83,21 @@ infinity-dev play Bob ./game join target/debug/libinfinity_netplay.so
 ./game host                                                               # on the local network, as it always could
 ```
 
+That network has three leaderboards: `wins`, which a room's players report, `ranked`, which any server reports, and `best`,
+for playing alone. To try your own, write them into an `infinity-boards.toml` where you start it:
+
+```toml
+[[board]]
+game = "examplegame"
+id = "kills"
+title = "Kills"
+word = "players"             # who reports: "players", "server" or "player"
+better = "more"              # or "less", for times
+keep = "sum"                 # of a player: the "best", the "sum" or the "last"
+periods = ["ever", "month"]  # and "week". Asked for as "kills" and "kills:month"
+most = 500                   # the most one result may give
+```
+
 A launcher sets two variables for the games it starts: `NETPLAY_PROVIDER` names the plugin, and `INFINITY_PLAY`, when the
 player chose one there, the room's code or the server's address to go straight to.
 
@@ -91,5 +106,6 @@ and runs these examples.
 
 ## Licence
 
-[MIT](LICENSE): use the SDK in any project, open or closed. `infinity-dev` contains the network's own servers, so it is
-[AGPL-3.0](crates/infinity-dev/LICENSE). It is a tool for developers, and no part of it goes into a game.
+[MIT](LICENSE): use the SDK in any project, open or closed. The leaderboards' service, `infinity-scores`, is
+[AGPL-3.0](crates/infinity-scores/LICENSE), and so is [`infinity-dev`](crates/infinity-dev/LICENSE), which contains the
+network's own servers. No part of either goes into a game.

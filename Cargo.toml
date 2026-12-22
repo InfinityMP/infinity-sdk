@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/infinity", "crates/infinity-netplay", "crates/infinity-dev"]
+members = ["crates/infinity", "crates/infinity-netplay", "crates/infinity-scores", "crates/infinity-dev"]
 default-members = ["crates/infinity", "crates/infinity-netplay"]
 
 [workspace.package]
@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 infinity = { path = "crates/infinity" }
 infinity-netplay = { path = "crates/infinity-netplay" }
+infinity-scores = { path = "crates/infinity-scores" }
 # Beholder's client and wire format (MIT). Pinned: its engine is used directly.
 beholder-client = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
 beholder-proto = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }

@@ -12,6 +12,7 @@ description = "A whole Infinity on one computer, for testing a game."
 
 [dependencies]
 infinity = { workspace = true, features = ["dev"] }
+infinity-scores.workspace = true
 identity = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "b9cef4cf8db98f21b526520aecf4635438c24643" }
 beholder = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
 beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }

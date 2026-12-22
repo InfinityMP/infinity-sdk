@@ -26,6 +26,7 @@ typedef struct Player {
     char id[64]; /* "": nobody */
     char name[32];
     time_t heard;
+    int said; /* since they came: what this server gives points for */
 } Player;
 
 static InfinityServer *net;
@@ -45,8 +46,20 @@ static void tell_all(const char *name, const char *what) {
         if (p->id[0]) udp_send(sock, &p->at, "text", line);
 }
 
+/* The leaderboard "ranked" takes this server's word. Every result has a text of its own, also after a restart: one that
+ * is sent twice counts once. */
+static void report(const Player *p) {
+    static int number;
+    char match[48];
+    InfinityServerResult result = {.size = sizeof result, .score = p->said};
+    memcpy(result.id, p->id, sizeof result.id);
+    snprintf(match, sizeof match, "%lld-%d", (long long)time(NULL), ++number);
+    infinity_server_report(net, "ranked", match, &result, 1);
+}
+
 static void put_out(Player *p, const char *why) {
     char name[32];
+    if (p->said) report(p);
     memcpy(name, p->name, sizeof name);
     udp_send(sock, &p->at, "out", why);
     infinity_left(net, p->id);
@@ -74,6 +87,7 @@ static void come_in(const Address *from, const char *pass) {
         return;
     }
     int is_new = !seat->id[0];
+    if (is_new) seat->said = 0;
     seat->at = *from;
     seat->heard = time(NULL);
     memcpy(seat->id, who.id, sizeof seat->id);
@@ -113,6 +127,7 @@ int main(int argc, char **argv) {
                     d[1204] = 0;
                     memmove(d, d + 2, strlen(d + 2) + 1);
                     d[0] = ':';
+                    p->said++;
                     tell_all(p->name, d);
                 }
             }
