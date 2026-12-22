@@ -4,7 +4,7 @@
 use infinity::code;
 use infinity::listing::Kind;
 use infinity::rooms::Event;
-use infinity::run::{Infinity, Sign, Told};
+use infinity::run::{Infinity, Settings, Sign, Told};
 use infinity::scores::{Heard, Line, Row, Which};
 use infinity::server::{Config, Info, Meta, MetaValue, Server};
 use infinity::token::Got;
@@ -49,6 +49,7 @@ fn server(name: &str, address: &str) -> (Server, Lines) {
         identity: network().identity.clone(),
         beholder: network().beholder.clone(),
         scores: network().scores.clone(),
+        own_accounts: name == "own",
         log: infinity::Log::new(move |l| to.lock().unwrap().push(l.into())),
     };
     (Server::open(config).unwrap(), lines)
@@ -76,7 +77,7 @@ fn player(name: &str) -> Infinity {
 }
 
 fn pass(inf: &Infinity, address: &str) -> String {
-    until("the pass", || match inf.with(|r, now| r.server_pass(address, now)) {
+    until("the pass", || match inf.server_pass(address) {
         Got::Pass(p) => Some(p),
         Got::Wait => None,
         Got::Failed(e, why) => panic!("{e}: {why}"),
@@ -156,4 +157,56 @@ fn a_server_is_found_in_the_list_while_it_is_open() {
     assert_eq!((l.name.as_str(), l.region.as_str(), l.players, l.max), ("Bob's place", "eu-west", 3, 16));
     drop(s);
     until_in(30, "an empty list", || look(&bob).is_empty().then_some(()));
+}
+
+/// Nobody is signed in to Infinity here, and nobody has to be.
+#[test]
+fn a_player_without_infinity_comes_in_with_the_servers_own_account() {
+    let (s, log) = server("own", AT);
+    let game = || {
+        let at = folder("guest");
+        let s = Settings { accounts: Some(at.clone()), own_accounts: true, ..network().settings(GAME, "x", &at) };
+        let inf = Infinity::open(s).unwrap();
+        until("the first look", || inf.looked().then_some(()));
+        inf
+    };
+    let inf = game();
+    assert!(matches!(inf.server_pass(AT), Got::Failed(code::SIGNED_OUT, _)));
+    for (name, pin) in [("Al", "123456"), ("A name", "123456"), ("Guest", "1234")] {
+        assert_eq!(inf.own_sign_in(AT, name, pin, true), code::ARGUMENT);
+    }
+    let sign_in = |inf: &Infinity, pin: &str, create| {
+        let start = Instant::now();
+        assert_eq!(inf.own_sign_in(AT, "Guest", pin, create), code::WAIT);
+        assert!(start.elapsed() < Duration::from_millis(50), "the game does not wait for the key");
+        assert_eq!(inf.server_pass(AT), Got::Wait);
+        until("the key", || match inf.poll()? {
+            Told::Room(Event::Pass { server, error: code::OK, .. }) => (server == AT).then_some(()),
+            _ => None,
+        });
+        pass(inf, AT)
+    };
+    assert_eq!(s.check(&sign_in(&inf, "123456", false)), Err(code::GONE), "there is none yet");
+    let guest = s.check(&sign_in(&inf, "123456", true)).unwrap();
+    assert!(guest.own() && guest.name == "Guest");
+    assert_eq!(s.check(&sign_in(&inf, "654321", true)), Err(code::REFUSED), "the name is taken");
+    assert_eq!(s.check(&sign_in(&inf, "123456", false)).unwrap().id, guest.id);
+    // The game starts again: nobody types a PIN, and none is kept.
+    drop(inf);
+    let kept = std::fs::read_to_string(folder("guest").join("infinity.own")).unwrap();
+    assert!(kept.contains("Guest") && !kept.contains("123456"), "{kept}");
+    let inf = game();
+    let p = pass(&inf, AT);
+    assert_eq!(s.check(&p).unwrap().id, guest.id);
+    assert_eq!(s.entered(&p), code::OK);
+    assert_eq!((s.own_remove(&guest.id), s.gone().map(|p| p.id)), (code::OK, Some(guest.id)));
+    assert_eq!(s.check(&pass(&inf, AT)), Err(code::GONE), "it does not come back by itself");
+    assert_eq!(inf.own_sign_out(AT), code::OK);
+    assert!(matches!(inf.server_pass(AT), Got::Failed(code::SIGNED_OUT, _)), "back to Infinity");
+    // A game that did not ask for them has none, and a server's own pass is nothing to another server.
+    let plain = Infinity::open(network().settings(GAME, "x", &folder("plain"))).unwrap();
+    assert_eq!(plain.own_sign_in(AT, "Guest", "123456", false), code::ARGUMENT);
+    let (other, _) = server("not own", "https://other.example.net");
+    assert_eq!(other.check(&p), Err(code::REFUSED));
+    assert!(!log.lock().unwrap().join("\n").contains("own1."), "no pass is in the log");
 }

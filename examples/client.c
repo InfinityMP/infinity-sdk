@@ -1,6 +1,8 @@
 /* A game that plays on servers. server.c is the other side.
  *
- *   client [address]     without one, the player's choice in the Launcher, or the first server in the list */
+ *   client [address]     without one, the player's choice in the Launcher, or the first server in the list
+ *   client <address> <name> <PIN> [new]
+ *                        with an account of that server's own, if it keeps any. A real game asks for these on its screen */
 #ifdef _WIN32
 #define _CRT_SECURE_NO_WARNINGS
 #else
@@ -25,18 +27,20 @@ int main(int argc, char **argv) {
     InfinityConfig config = {.size = sizeof config, .game = "examplegame", .version = "1.0.0", .data_folder = "."};
     Infinity *inf;
     char address[256] = "";
-    int in = 0, sock = udp_open(0), found = 0;
+    int own = argc > 3, in = 0, sock = udp_open(0), found = 0;
     time_t last = 0;
     Address at;
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (own) config.flags = INFINITY_OWN_ACCOUNTS;
     if (sock < 0 || infinity_open(&config, &inf) != INFINITY_OK) return 1;
     if (argc > 1) snprintf(address, sizeof address, "%s", argv[1]);
     else infinity_browse(inf);
+    if (own && infinity_own_sign_in(inf, address, argv[2], argv[3], argc > 4) != INFINITY_WAIT) return 1;
 
     for (;;) {
         InfinityEvent e = {.size = sizeof e};
         while (infinity_poll(inf, &e)) {
-            if (e.kind == INFINITY_EV_ACCOUNT) {
+            if (e.kind == INFINITY_EV_ACCOUNT && !own) {
                 InfinityAccount me = {.size = sizeof me};
                 infinity_account(inf, &me);
                 if (me.state == INFINITY_SIGNED_OUT) printf("Sign in with the Infinity Launcher first.\n");

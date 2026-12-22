@@ -21,6 +21,12 @@ base64 = "0.22"
 ed25519-dalek = "2"
 serde_json = "1"
 
+# Slow on purpose, and far too slow without this.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 strip = true
 lto = true

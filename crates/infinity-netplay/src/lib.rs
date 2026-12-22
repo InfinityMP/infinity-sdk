@@ -687,7 +687,7 @@ impl Provider {
         if !inf.looked() {
             return Ok((at, None));
         }
-        match inf.with(|r, now| r.server_pass(&at, now)) {
+        match inf.server_pass(&at) {
             Got::Wait => Ok((at, None)),
             Got::Pass(p) => Ok((at, Some(p))),
             Got::Failed(_, words) => Err(words),

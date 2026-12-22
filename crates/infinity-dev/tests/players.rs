@@ -141,11 +141,11 @@ fn games_with_their_own_socket_keep_their_network_code() {
 fn a_server_gets_a_pass_it_can_check() {
     let mut ann = Player::new(8);
     let server = "https://play.example.net:8000";
-    assert_eq!(ann.inf.with(|r, now| r.server_pass(server, now)), Got::Wait);
+    assert_eq!(ann.inf.server_pass(server), Got::Wait);
     ann.until("the pass", |p| {
         p.told.contains(&Told::Room(Event::Pass { server: server.into(), error: 0, text: String::new() }))
     });
-    let Got::Pass(pass) = ann.inf.with(|r, now| r.server_pass(server, now)) else { panic!() };
+    let Got::Pass(pass) = ann.inf.server_pass(server) else { panic!() };
     // As a server does it: the keys once, then no network.
     let http = infinity::http::Http::default();
     let url = format!("{}/identity/v1/keys", network().identity);

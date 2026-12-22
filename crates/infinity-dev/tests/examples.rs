@@ -181,6 +181,25 @@ fn a_server_and_its_players() {
 }
 
 #[test]
+fn a_server_with_accounts_of_its_own() {
+    let (server, client) = (compile(&["server.c"], true, "own-server"), compile(&["client.c"], true, "own-client"));
+    let (n, at) = network("own", Lists::Servers);
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let address = format!("http://127.0.0.1:{port}");
+    let server = Program::start(&server, &[&port, "own"], "keeper", n, &at);
+    server.says("Open at");
+    // Nobody by these names is known to Infinity.
+    let play = |who: &str, more: &[&str]| Program::start(&client, &[&[address.as_str()], more].concat(), who, n, &at);
+    let dora = play("guest", &["Dora", "123456", "new"]);
+    dora.says("In, as Dora");
+    play("other", &["Dora", "654321"]).says("Out: that pass is not good here");
+    play("other", &["Nobody", "654321"]).says("Out: there is no account of that name");
+    let ann = play("Ann", &[]);
+    ann.says("Ann: hello");
+    dora.says("Ann: hello");
+}
+
+#[test]
 fn a_game_that_knows_only_netplay() {
     let program = compile(&["game.c", "game_netplay.c"], false, "game");
     let plugin =

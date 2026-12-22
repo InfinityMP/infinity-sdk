@@ -60,6 +60,13 @@ pub struct Player {
     pub until: u64,
 }
 
+impl Player {
+    /// An account of a server's own: never one of the network's.
+    pub fn own(&self) -> bool {
+        self.id.starts_with(crate::own::ID)
+    }
+}
+
 fn claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&B64.decode(token.split('.').nth(1)?).ok()?).ok()
 }
@@ -142,7 +149,7 @@ impl Keyring {
         }
         let (Some(since), Some(until)) = (c["iat"].as_u64(), c["exp"].as_u64()) else { return Err(Bad::Invalid) };
         let player = Player { name: crate::clean(text("name"), 31), id: crate::clean(text("uid"), 63), since, until };
-        if player.name.is_empty() || player.id.is_empty() { Err(Bad::Invalid) } else { Ok(player) }
+        if player.name.is_empty() || player.id.is_empty() || player.own() { Err(Bad::Invalid) } else { Ok(player) }
     }
 }
 

@@ -45,6 +45,9 @@ const EV_SCORES: u32 = 10;
 const EV_ASKED: u32 = 11;
 const EV_COUNTED: u32 = 12;
 
+/// Of [`InfinityConfig::flags`], and of a server's.
+const OWN_ACCOUNTS: u32 = 1;
+
 #[repr(C)]
 pub struct InfinityConfig {
     size: u32,
@@ -349,6 +352,7 @@ pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut 
         let log = log_of(c.log, c.user);
         let folder = read(c.data_folder).unwrap_or(".");
         let mut settings = Settings::usual(game, version, folder.as_ref(), log);
+        settings.own_accounts = c.flags & OWN_ACCOUNTS != 0;
         let services = [
             (c.identity, &mut settings.identity),
             (c.beholder, &mut settings.beholder),
@@ -811,6 +815,32 @@ pub unsafe extern "C" fn infinity_next(
     }
 }
 
+/// A server's address. A place of our own making is none: nobody asks for a room's pass this way.
+unsafe fn server_at<'a>(address: *const c_char) -> Option<&'a str> {
+    // SAFETY: passed on.
+    let a = unsafe { read(address) }?.trim_end_matches('/');
+    (a.contains("://") && a.len() <= 200 && !a.ends_with(".invalid")).then_some(a)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_own_sign_in(
+    inf: *const Infinity,
+    address: *const c_char,
+    name: *const c_char,
+    pin: *const c_char,
+    create: u32,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(address) = server_at(address) else { return code::ARGUMENT };
+        with(inf, code::ARGUMENT, |i| match (name.is_null(), read(name), read(pin)) {
+            (true, ..) => i.own_sign_out(address),
+            (_, Some(name), Some(pin)) => i.own_sign_in(address, name.trim(), pin, create != 0),
+            _ => code::ARGUMENT,
+        })
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn infinity_server_pass(
     inf: *const Infinity,
@@ -820,12 +850,8 @@ pub unsafe extern "C" fn infinity_server_pass(
 ) -> c_int {
     // SAFETY: passed on.
     unsafe {
-        let Some(address) = read(address).map(|a| a.trim_end_matches('/')) else { return code::ARGUMENT };
-        // A place of our own making is not a server: nobody asks for a room's pass this way.
-        if out.is_null() || !address.contains("://") || address.len() > 200 || address.ends_with(".invalid") {
-            return code::ARGUMENT;
-        }
-        with(inf, code::ARGUMENT, |i| match i.with(|r, now| r.server_pass(address, now)) {
+        let Some(address) = server_at(address).filter(|_| !out.is_null()) else { return code::ARGUMENT };
+        with(inf, code::ARGUMENT, |i| match i.server_pass(address) {
             Got::Wait => code::WAIT,
             Got::Failed(e, _) => e,
             Got::Pass(p) => match copy(&[p.as_bytes(), &[0]].concat(), out.cast(), cap) {

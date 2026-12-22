@@ -5,16 +5,19 @@
 //! - one asks Beholder: rooms listed and found, paths made;
 //! - one asks the Identity service: the sign-in, passes, its keys;
 //! - one asks it about friends and invitations, and the leaderboards' service, so that a slow answer there holds nobody
-//!   up at a room's door.
+//!   up at a room's door;
+//! - and, for a game that asked for them, one makes the keys of servers' own accounts, which takes a moment.
 
+use crate::account::{Secret, name_ok};
 use crate::http::{Http, Method, QUICK};
 use crate::line::random;
+use crate::own::{self, Mine};
 use crate::rooms::{Came, Event, Now, Rooms, stand_in, stands_for};
 use crate::scores::{self, Ask, Line, Report, Scores, Which};
 use crate::session::{Session, Trouble};
 use crate::signin::{SignIn, Step};
 use crate::social::{self, Act, Friend, Heard, Invite, Social, Work};
-use crate::token::{Player, SELF};
+use crate::token::{Got, Player, SELF};
 use crate::{BEHOLDER, IDENTITY, Log, SCORES, code};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -60,6 +63,8 @@ pub struct Settings {
     pub leave_invitations: bool,
     /// What the player chose outside the game: a room's id or code, or a server's address.
     pub play: Option<String>,
+    /// Servers may also take name-and-PIN accounts of their own: [`Infinity::own_sign_in`].
+    pub own_accounts: bool,
     pub log: Log,
 }
 
@@ -78,6 +83,7 @@ impl Settings {
             force_relay: set("INFINITY_FORCE_RELAY").as_deref() == Some("1"),
             leave_invitations: false,
             play: set("INFINITY_PLAY"),
+            own_accounts: false,
             log,
         }
     }
@@ -128,6 +134,27 @@ pub enum Told {
     Play(String),
 }
 
+/// The player's accounts on servers that keep their own. None in most games.
+struct Own {
+    mine: Mine,
+    /// Those whose keys are to be made.
+    asked: VecDeque<Asked>,
+    /// The servers whose passes are there now.
+    news: VecDeque<String>,
+    /// What [`Own::mine`] says is not in its file yet.
+    changed: bool,
+}
+
+#[derive(Clone)]
+struct Asked {
+    /// Which question this is: the player may ask again before it is answered.
+    which: u64,
+    address: String,
+    name: String,
+    pin: Secret,
+    create: bool,
+}
+
 struct Core {
     rooms: Rooms,
     me: Me,
@@ -139,6 +166,7 @@ struct Core {
     wishes: VecDeque<Wish>,
     social: Social,
     scores: Scores,
+    own: Option<Own>,
     socket: Option<Arc<UdpSocket>>,
     /// The game has a socket of its own.
     theirs: bool,
@@ -151,6 +179,8 @@ struct Shared {
     identity: Condvar,
     /// The friends' thread has something to do.
     friends: Condvar,
+    /// The thread that makes the keys of servers' own accounts has something to do.
+    own: Condvar,
     /// The network thread may go on: it waits here when the socket is the game's.
     net: Condvar,
     game: String,
@@ -236,6 +266,12 @@ impl Infinity {
             wishes: VecDeque::new(),
             social: Social::new(&s.game).leaving_invites(s.leave_invitations),
             scores: Scores::default(),
+            own: s.own_accounts.then(|| Own {
+                mine: Mine::open(s.folder.join("infinity.own")),
+                asked: VecDeque::new(),
+                news: VecDeque::new(),
+                changed: false,
+            }),
             socket: None,
             theirs: false,
             stop: false,
@@ -244,6 +280,7 @@ impl Infinity {
             core: Mutex::new(core),
             identity: Condvar::new(),
             friends: Condvar::new(),
+            own: Condvar::new(),
             net: Condvar::new(),
             game: s.game.clone(),
             scores: crate::base(&s.scores),
@@ -252,11 +289,11 @@ impl Infinity {
         let (jobs, todo) = channel();
         let beholder = s.beholder.trim_end_matches('/').to_string();
         let mut inf = Infinity { shared: shared.clone(), threads: Vec::new(), jobs: Some(jobs.clone()) };
-        let (a, b, c, d) = (shared.clone(), shared.clone(), shared.clone(), shared);
+        let (a, b, c, d, e) = (shared.clone(), shared.clone(), shared.clone(), shared.clone(), shared);
         let theirs = session.clone();
         let spawn =
             |name: &str, run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(run);
-        let all = [
+        let mut all = vec![
             spawn("infinity-net", Box::new(move || net(&a, &jobs))),
             spawn("infinity-beholder", Box::new(move || ask_beholder(&b, &todo, &beholder))),
             spawn(
@@ -269,6 +306,10 @@ impl Infinity {
             ),
             spawn("infinity-friends", Box::new(move || ask_friends(&d, &theirs))),
         ];
+        if s.own_accounts {
+            let log = s.log.clone();
+            all.push(spawn("infinity-own", Box::new(move || make_own(&e, &log))));
+        }
         let mut ok = true;
         for t in all {
             match t {
@@ -315,6 +356,43 @@ impl Infinity {
     /// Out of every Infinity game on this computer.
     pub fn sign_out(&self) {
         self.wish(Wish::Out);
+    }
+
+    /// To this server with an account of its own, from now on. `create`: it is to be made there. [`Event::Pass`] tells
+    /// when its pass is there. Needs [`Settings::own_accounts`].
+    pub fn own_sign_in(&self, address: &str, name: &str, pin: &str, create: bool) -> i32 {
+        let Some(own) = &mut self.shared.lock().own else { return code::ARGUMENT };
+        if !name_ok(name) || !own::pin_ok(pin) {
+            return code::ARGUMENT;
+        }
+        own.asked.retain(|a| a.address != address);
+        let which = u64::from_le_bytes(random());
+        let (address, name, pin) = (address.into(), name.into(), Secret::new(pin));
+        own.asked.push_back(Asked { which, address, name, pin, create });
+        self.shared.own.notify_all();
+        code::WAIT
+    }
+
+    /// Back to Infinity on this server.
+    pub fn own_sign_out(&self, address: &str) -> i32 {
+        let Some(own) = &mut self.shared.lock().own else { return code::ARGUMENT };
+        own.asked.retain(|a| a.address != address);
+        own.changed |= own.mine.remove(address);
+        self.shared.own.notify_all();
+        code::OK
+    }
+
+    /// The pass for this server: of the account of its own that the player uses there, or of the Infinity one.
+    pub fn server_pass(&self, address: &str) -> Got {
+        if let Some(own) = &self.shared.lock().own {
+            if own.asked.iter().any(|a| a.address == address) {
+                return Got::Wait;
+            }
+            if let Some(pass) = own.mine.pass(address, self.shared.now().unix) {
+                return Got::Pass(pass);
+            }
+        }
+        self.with(|r, now| r.server_pass(address, now))
     }
 
     fn social<R>(&self, what: impl FnOnce(&mut Social, &Rooms) -> R) -> R {
@@ -473,6 +551,9 @@ impl Infinity {
         if let Some(h) = c.scores.news() {
             return Some(Told::Scores(h));
         }
+        if let Some(server) = c.own.as_mut().and_then(|o| o.news.pop_front()) {
+            return Some(Told::Room(Event::Pass { server, error: code::OK, text: String::new() }));
+        }
         c.rooms.next_event().map(Told::Room)
     }
 
@@ -555,6 +636,7 @@ impl Drop for Infinity {
         self.shared.friends.notify_all();
         self.shared.identity.notify_all();
         self.shared.net.notify_all();
+        self.shared.own.notify_all();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -785,6 +867,40 @@ fn ask_identity(shared: &Shared, session: &Session) {
         shared.net.notify_all();
     }
     session.end();
+}
+
+/// Makes the keys of servers' own accounts, and keeps them. A key takes a tenth of a second, which no frame has.
+fn make_own(shared: &Shared, log: &Log) {
+    let mut c = shared.lock();
+    loop {
+        let stop = c.stop;
+        let Some(own) = &mut c.own else { return };
+        if std::mem::take(&mut own.changed) {
+            let mine = own.mine.clone();
+            drop(c);
+            if !mine.save() {
+                log.line("the data folder cannot be written to: a server's own account is for this run only");
+            }
+            c = shared.lock();
+        } else if stop {
+            return;
+        } else if let Some(a) = own.asked.front().cloned() {
+            drop(c);
+            let key = own::key(&shared.game, &a.name, &a.pin);
+            c = shared.lock();
+            let now = shared.now().unix;
+            let Some(own) = &mut c.own else { return };
+            // Unless the player asked for something else meanwhile.
+            if let Some(n) = own.asked.iter().position(|b| b.which == a.which) {
+                own.asked.remove(n);
+                own.mine.put(&a.address, &a.name, key, a.create, now);
+                own.changed = true;
+                own.news.push_back(a.address);
+            }
+        } else {
+            c = shared.own.wait(c).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// A step of the sign-in: what the player wants, or the next question.

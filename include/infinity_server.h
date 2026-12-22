@@ -42,14 +42,29 @@ typedef struct InfinityPlayer {
     char name[32];
     char id[64];                    /* keep saves, scores and bans under this, never under the name */
     int64_t until;                  /* when the pass ends, in Unix seconds */
-    uint32_t own;                   /* 1: an account of this server's own. Its id is never an Infinity one */
+    uint32_t own;                   /* 1: an account of this server's own. Its id is never an Infinity one, but its name
+                                       may be the same as an Infinity player's: show which it is */
     uint32_t zero;
 } InfinityPlayer;
 
 /* Who brings this pass: INFINITY_OK, or INFINITY_E_REFUSED when it is not good, not for this server or out of date.
  * Checked here, with no call to the network, so players get in even while Infinity is down. INFINITY_WAIT: the network's
- * keys are on their way, which is so for a moment after the very first start: ask again, for some seconds at most. */
+ * keys are on their way, which is so for a moment after the very first start: ask again, for some seconds at most.
+ *
+ * With INFINITY_OWN_ACCOUNTS a pass can also be for an account of the server's own, which is made here when its player
+ * asked for that. Tell the player's game what came of it: INFINITY_E_REFUSED: the PIN is wrong, or the name taken when
+ * they wanted a new account. INFINITY_E_GONE: there is no account of this name. INFINITY_E_FULL: too many wrong PINs for
+ * this name, or too many new accounts: in a minute. */
 INFINITY_API int infinity_check(InfinityServer *server, const char *pass, InfinityPlayer *out);
+
+/* For the server's own accounts, by InfinityPlayer.id. They are in a file beside the key's, ending in .accounts, with no
+ * PIN in it. A short PIN can be guessed by whoever has the file, though: keep it as safe as the key, and copy it too.
+ *
+ * reset: the player forgot the PIN, or somebody else knows it. The next one who makes an account of this name gets this
+ * one, with the PIN they choose, so tell the player at once. remove: forgets the account. Whoever plays with it now
+ * comes out of infinity_gone. INFINITY_E_GONE: there is no such account. */
+INFINITY_API int infinity_own_reset(InfinityServer *server, const char *id);
+INFINITY_API int infinity_own_remove(InfinityServer *server, const char *id);
 
 /* The player who brought this pass plays here until infinity_left, which takes InfinityPlayer.id. While they do, the
  * network is asked now and then whether they still may. One player is here once, however often they connect. */

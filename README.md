@@ -3,15 +3,10 @@
 Online play for games that don't have it: accounts, friends, invitations, rooms that work through any router, a list of
 servers, and leaderboards. It knows nothing about any game, so it fits all of them.
 
-> **Early days.** The interfaces can still change, and only part of the library behind them is written.
+> **Early days.** Everything below is written and tested, but no released game uses it yet, and the interfaces can still
+> change.
 
-| | |
-| --- | --- |
-| **Works** | Signing in, from the game or the Infinity Launcher. Friends and invitations, across rooms and servers. Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Servers: who a player is, the list, and word of players who may no longer play. Leaderboards. Games with their own socket. The `netplay.h` plugin, for all of that |
-| **Not yet** | A server's own accounts |
-
-A function that isn't written yet isn't in the library, so your linker tells you. It runs on Windows and Linux, the Steam
-Deck included.
+It runs on Windows and Linux, the Steam Deck included.
 
 ## Pick your way in
 
@@ -35,8 +30,9 @@ always did.
 - **Leaderboards**, for ever, by the month or by the week, among everybody or among friends. Your server reports the
   scores, or the players of a room do, and then a score counts only when most of the others agree.
 
-Players come in with their Infinity account. A server that wants name-and-PIN accounts of its own can turn them on. They
-are off unless you ask for them.
+Players come in with their Infinity account. A server that wants name-and-PIN accounts of its own can turn them on, for
+players who have none. They are off unless you ask for them, in the server and in the game, and they are for that one
+server: no friends, rooms or leaderboards. The server never sees the PIN.
 
 ## What stays yours
 
@@ -71,6 +67,12 @@ infinity-dev play Bob ./client http://127.0.0.1:7000
 Type `ban Bob` in the network's window, and the server puts Bob out. `friends Ann Bob` makes them friends, and as the
 player `new` you try your game's sign-in: a page stands in for Discord. To try a server before its game can sign in,
 `infinity-dev pass Ann <the server's address>` prints a pass to send it.
+
+With accounts of the server's own, `./server 7000 own`, and a player who has none on the network:
+
+```sh
+infinity-dev play new ./client http://127.0.0.1:7000 Dora 123456 new
+```
 
 And a game that only knows `netplay.h`, with the plugin and without it:
 

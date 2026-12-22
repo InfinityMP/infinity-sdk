@@ -62,6 +62,7 @@ fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), Stri
         identity: set("INFINITY_IDENTITY", infinity::IDENTITY),
         beholder: set("INFINITY_BEHOLDER", infinity::BEHOLDER),
         scores: address.into(),
+        own_accounts: false,
         log: infinity::Log::new(|line| println!("{line}")),
     })?;
     let service = Service::new(boards, store, address, Box::new(move |pass| players.check(pass)));

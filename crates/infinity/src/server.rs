@@ -8,6 +8,7 @@
 
 use crate::http::{Http, Method, QUICK};
 use crate::listing::DATA;
+use crate::own::{self, Accounts, No};
 use crate::scores::{LINES, Line, board_ok, once};
 use crate::token::{Bad, Keyring, Player};
 use crate::{Log, base, canonical, clean, code};
@@ -66,6 +67,8 @@ pub struct Config {
     pub beholder: String,
     /// The leaderboards.
     pub scores: String,
+    /// The server also keeps name-and-PIN accounts of its own, beside its key.
+    pub own_accounts: bool,
     pub log: Log,
 }
 
@@ -115,6 +118,8 @@ struct Shared {
     pace: Pace,
     key: SigningKey,
     ring: Mutex<Keyring>,
+    /// The server's own accounts, when it keeps any.
+    own: Option<Mutex<Accounts>>,
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -210,7 +215,10 @@ impl Shared {
     /// Asks which of those who play here no longer may.
     fn check_seated(&self, http: &Http) -> Result<(), String> {
         // Those who waited longest first, so that a full server gets round to everybody.
-        let mut all: Vec<_> = self.lock().seated.iter().map(|(id, s)| (s.asked, id.clone(), s.pass.clone())).collect();
+        let s = self.lock();
+        let network = s.seated.iter().filter(|(_, s)| !s.player.own());
+        let mut all: Vec<_> = network.map(|(id, s)| (s.asked, id.clone(), s.pass.clone())).collect();
+        drop(s);
         all.sort_unstable();
         let url = format!("{}/identity/v1/seats/check", base(&self.config.identity));
         for some in all.chunks(PASSES).take(QUESTIONS) {
@@ -444,7 +452,12 @@ impl Server {
         // What an operator writes down to make the server official.
         let id = listing_id(&public_key_b64(&key)).expect("a key's id");
         config.log.line(&format!("this server's id in the list is {id}"));
+        let own = match config.own_accounts {
+            true => Some(Mutex::new(Accounts::open(&beside(&config.key_file, ".accounts"))?)),
+            false => None,
+        };
         let shared = Arc::new(Shared {
+            own,
             ring: Mutex::new(Keyring::new(&config.identity)),
             config,
             pace,
@@ -463,9 +476,52 @@ impl Server {
         Ok(Server { shared, thread: Some(thread.map_err(|e| e.to_string())?) })
     }
 
-    /// Who brings this pass. Err: [`code::REFUSED`], or [`code::WAIT`] while the network's keys are on their way.
+    /// Who brings this pass. Err: [`code::REFUSED`], or [`code::WAIT`] while the network's keys are on their way. For an
+    /// account of the server's own, which is made here when its player asked for that, also [`code::GONE`]: there is none
+    /// of this name; and [`code::FULL`]: too many wrong PINs, or new accounts.
     pub fn check(&self, pass: &str) -> Result<Player, i32> {
-        self.read(pass, unix())
+        if own::is_own(pass) {
+            self.own(|a, at| a.check(pass, at, unix(), Instant::now()))
+        } else {
+            self.read(pass, unix())
+        }
+    }
+
+    /// Asks the server's own accounts something, with the server's address.
+    fn own<R>(&self, what: impl FnOnce(&mut Accounts, &str) -> Result<R, No>) -> Result<R, i32> {
+        let Some(own) = &self.shared.own else { return Err(code::REFUSED) };
+        let r = what(&mut own.lock().unwrap_or_else(|e| e.into_inner()), &self.shared.config.address);
+        r.map_err(|no| match no {
+            No::Bad | No::Wrong => code::REFUSED,
+            No::Nobody => code::GONE,
+            No::TooMany => code::FULL,
+            No::Disk => {
+                self.shared.config.log.line("the server's own accounts cannot be written down: is the disk full?");
+                code::REFUSED
+            }
+        })
+    }
+
+    /// The next one who makes an account of this name has this account, with a PIN they choose: for a player who forgot
+    /// theirs, or whose account somebody else uses. Whoever plays with it now is gone.
+    pub fn own_reset(&self, id: &str) -> i32 {
+        self.own_end(id, Accounts::reset)
+    }
+
+    /// Forgets an account of the server's own.
+    pub fn own_remove(&self, id: &str) -> i32 {
+        self.own_end(id, Accounts::remove)
+    }
+
+    fn own_end(&self, id: &str, what: fn(&mut Accounts, &str) -> Result<(), No>) -> i32 {
+        if let Err(e) = self.own(|a, _| what(a, id)) {
+            return e;
+        }
+        let mut s = self.shared.lock();
+        if let Some(p) = s.seated.remove(id) {
+            s.gone.push_back(p.player);
+        }
+        code::OK
     }
 
     fn read(&self, pass: &str, now: u64) -> Result<Player, i32> {
@@ -496,10 +552,11 @@ impl Server {
     /// The player who brought this pass plays here now.
     pub fn entered(&self, pass: &str) -> i32 {
         // It was good a moment ago, when it was checked: it may be out of date by now.
-        let player = match self.shared.ring().signed(pass, &self.shared.config.address) {
-            Ok(p) => p,
-            Err(_) => return code::REFUSED,
+        let player = match own::is_own(pass) {
+            true => self.own(|a, at| a.whose(pass, at).ok_or(No::Bad)).ok(),
+            false => self.shared.ring().signed(pass, &self.shared.config.address).ok(),
         };
+        let Some(player) = player else { return code::REFUSED };
         self.shared.lock().seated.insert(player.id.clone(), Seated { player, pass: pass.into(), asked: None });
         self.shared.wake.notify_all();
         code::OK

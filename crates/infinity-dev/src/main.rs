@@ -135,7 +135,7 @@ fn pass(player: &str, server: &str) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
-        match inf.with(|r, now| r.server_pass(server.trim_end_matches('/'), now)) {
+        match inf.server_pass(server.trim_end_matches('/')) {
             Got::Pass(p) => {
                 println!("{p}");
                 return Ok(());

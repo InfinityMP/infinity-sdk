@@ -27,6 +27,7 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 getrandom = "0.3"
 sha2 = "0.10"
 hkdf = "0.12"
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 chacha20poly1305 = "0.10"
 

@@ -87,3 +87,18 @@ beholder-v2\nresult\n<game>\n<board>\n<body>
 
 It answers `{"state":"counts"}`. After a 429 or a 5xx, wait and send it again with a new `issuedAt` and signature. Any other
 error stays: `{"error":{"code"}}` says why.
+
+## Accounts of your server's own
+
+They are optional, and nothing of the network's: a server in another language can keep them any way it likes. The SDK's
+own way is a pass that the player's game makes from a name and a PIN: `own1.<payload>.<signature>`, with the payload
+
+```json
+{"name":"Dora","key":"<base64url>","aud":"https://play.example.net:8000","iat":1800000000,"new":false}
+```
+
+`key` is the public half of an Ed25519 key made from the PIN, and the signature is that key's, of `own1.<payload>`. The key's
+seed is Argon2id of the PIN (version 19, 32 MiB, 3 passes, 1 lane, 32 bytes), salted with `infinity/own\n<game>\n<name in
+lower case>`. The server keeps the name with the key it first came with, when `new` is true, and from then on takes only
+that key for the name. It checks `aud` as above, takes a pass for ten minutes and allows for clocks that are 15 minutes
+wrong. Limit the wrong keys for each name: ten, then one a minute.

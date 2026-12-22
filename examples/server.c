@@ -1,8 +1,9 @@
 /* A game's own server, whole: players come in with their pass, and what one says all of them hear.
  *
- *   server <port> [address]
+ *   server <port> [address] [own]
  *
- * The address is the one players connect to, https://play.example.net:7000 for one. Without it, this computer's.
+ * The address is the one players connect to, https://play.example.net:7000 for one. Without it, this computer's. With
+ * "own", players may also come in with a name and a PIN for this server alone.
  *
  * The game brings its own protocol. This one has a datagram for each thing: "pass <pass>", "say <text>" and "here " come
  * from players, "in <name>", "text <line>" and "out <why>" go to them. A real game sends the pass over a connection that
@@ -73,6 +74,9 @@ static void come_in(const Address *from, const char *pass) {
     switch (infinity_check(net, pass, &who)) {
     case INFINITY_OK: break;
     case INFINITY_WAIT: return; /* the game asks again in a moment */
+    /* Two that only an account of the server's own can have. */
+    case INFINITY_E_GONE: udp_send(sock, from, "out", "there is no account of that name"); return;
+    case INFINITY_E_FULL: udp_send(sock, from, "out", "too many tries: wait a minute"); return;
     default: udp_send(sock, from, "out", "that pass is not good here"); return;
     }
     for (Player *p = players; p < players + PLAYERS; p++) {
@@ -104,10 +108,12 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2 || (sock = udp_open((unsigned short)atoi(argv[1]))) < 0) return 1;
     snprintf(address, sizeof address, "http://127.0.0.1:%s", argv[1]);
+    int own = argc > 2 && !strcmp(argv[argc - 1], "own");
     InfinityServerConfig config = {.size = sizeof config,
+                                   .flags = own ? INFINITY_OWN_ACCOUNTS : 0,
                                    .game = "examplegame",
                                    .version = "1.0.0",
-                                   .address = argc > 2 ? argv[2] : address,
+                                   .address = argc - own > 2 ? argv[2] : address,
                                    .key_file = "server.key",
                                    .log = on_log};
     if (infinity_server_open(&config, &net) != INFINITY_OK) return 1;

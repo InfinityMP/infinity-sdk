@@ -149,8 +149,12 @@ INFINITY_API int infinity_sign_out(Infinity *inf);
 /* Signs in to this one server with an account of the server's own, instead of the Infinity one: for servers that keep
  * their own, and only with INFINITY_OWN_ACCOUNTS. create 1: make it now. The player types name and PIN in the game, so
  * offer it as the second choice, and never ask for an Infinity PIN here. Such a player has no friends, rooms or
- * leaderboards on Infinity. Answered like infinity_server_pass, which then gives that account's pass; name NULL goes
- * back to Infinity. */
+ * leaderboards on Infinity.
+ *
+ * INFINITY_WAIT, and INFINITY_EV_PASS in a moment: infinity_server_pass then gives that account's pass, also the next
+ * time the game starts, so do not keep the PIN. INFINITY_E_ARGUMENT: the name is not 3 to 16 letters, digits, - or _,
+ * or the PIN not 6 to 64 characters. Whether name and PIN are right, only the server knows: it says so when the player
+ * connects (infinity_check). name NULL: back to Infinity on this server. */
 INFINITY_API int infinity_own_sign_in(Infinity *inf, const char *address, const char *name, const char *pin,
                                       uint32_t create);
 

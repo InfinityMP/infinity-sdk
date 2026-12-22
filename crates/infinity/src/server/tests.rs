@@ -32,6 +32,7 @@ impl Folder {
             identity: services.into(),
             beholder: services.into(),
             scores: services.into(),
+            own_accounts: false,
             log: Log::default(),
         }
     }
@@ -336,4 +337,36 @@ fn results_are_signed_and_wait_while_the_leaderboards_are_away() {
     assert_eq!((of(0), of(1), body["lines"].as_array().unwrap().len()), (("Bob", 7), ("Ann", 5), 2));
     let ids: Vec<_> = told().iter().map(|x| ask(x)["match"].clone()).collect();
     assert!(ids.iter().all(|id| *id == ids[0] && id.as_str().unwrap().len() == 32), "the same each time: {ids:?}");
+}
+
+#[test]
+fn a_server_keeps_accounts_of_its_own_when_it_wants_to() {
+    let f = Folder::new("own");
+    let of = |k: u8, name: &str, create| own::pass(&SigningKey::from_bytes(&[k; 32]), name, AT, create, unix());
+    // The network is down, and never asked about them.
+    let (url, seen) = serve(Arc::new(|_| (503, json!({}), "")));
+    let s = Server::start(f.config(&url), FAST).unwrap();
+    assert_eq!(s.check(&of(1, "Ann", true)), Err(code::REFUSED), "this server keeps none");
+    drop(s);
+    let open = || Server::start(Config { own_accounts: true, ..f.config(&url) }, FAST).unwrap();
+    let s = open();
+    assert_eq!(s.check(&of(1, "Ann", false)), Err(code::GONE));
+    let ann = s.check(&of(1, "Ann", true)).unwrap();
+    assert!(ann.own());
+    assert_eq!((s.check(&of(2, "ann", true)), s.entered(&of(2, "Ann", false))), (Err(code::REFUSED), code::REFUSED));
+    drop(s);
+    let s = open();
+    assert_eq!(s.check(&of(1, "Ann", false)).unwrap().id, ann.id, "the server started again");
+    assert_eq!(s.entered(&of(1, "Ann", false)), code::OK);
+    std::thread::sleep(FAST.every * 3);
+    assert!(!seen.lock().unwrap().iter().any(|x| x.line.ends_with("/seats/check")));
+    let line = Line { id: ann.id.clone(), name: String::new(), score: 1, also: [0; 4], info: vec![] };
+    assert_eq!(s.report("kills", "1", vec![line]), code::ARGUMENT, "the leaderboards know nobody of that id");
+    // The keeper lets them choose another PIN: whoever plays with the old one is out.
+    assert_eq!((s.own_reset(&ann.id), s.own_reset("nobody")), (code::OK, code::GONE));
+    assert_eq!(s.gone().map(|p| p.id), Some(ann.id.clone()));
+    assert_eq!(s.check(&of(1, "Ann", false)), Err(code::GONE));
+    assert_eq!(s.check(&of(3, "Ann", true)).unwrap().id, ann.id);
+    assert_eq!((s.own_remove(&ann.id), s.gone()), (code::OK, None), "nobody was here");
+    assert_ne!(s.check(&of(3, "Ann", true)).unwrap().id, ann.id, "another account");
 }

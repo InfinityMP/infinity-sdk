@@ -5,8 +5,6 @@ use super::*;
 use crate::server::{Config, Info, Meta, Server};
 use crate::token::Player;
 
-const OWN_ACCOUNTS: u32 = 1;
-
 #[repr(C)]
 pub struct InfinityServerConfig {
     size: u32,
@@ -58,7 +56,8 @@ pub struct InfinityServerResult {
 }
 
 fn player(p: &Player) -> InfinityPlayer {
-    InfinityPlayer { name: text(&p.name), id: text(&p.id), until: p.until as i64, ..InfinityPlayer::empty() }
+    let (name, id, until, own) = (text(&p.name), text(&p.id), p.until as i64, p.own().into());
+    InfinityPlayer { name, id, until, own, ..InfinityPlayer::empty() }
 }
 
 /// As [`super::with`], for a server.
@@ -89,10 +88,7 @@ pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfi
             return code::ARGUMENT;
         };
         let log = log_of(c.log, c.user);
-        if c.flags & OWN_ACCOUNTS != 0 {
-            log.line("this version of the SDK keeps no accounts of a server's own yet");
-            return code::ARGUMENT;
-        }
+
         let service = |given, usual: &str, var| {
             let given = read(given).filter(|g| !g.is_empty()).map(String::from);
             given.or_else(|| std::env::var(var).ok().filter(|v| !v.is_empty())).unwrap_or_else(|| usual.into())
@@ -105,6 +101,7 @@ pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfi
             identity: service(c.identity, crate::IDENTITY, "INFINITY_IDENTITY"),
             beholder: service(c.beholder, crate::BEHOLDER, "INFINITY_BEHOLDER"),
             scores: service(c.scores, crate::SCORES, "INFINITY_SCORES"),
+            own_accounts: c.flags & OWN_ACCOUNTS != 0,
             log: log.clone(),
         };
         match catch_unwind(AssertUnwindSafe(|| Server::open(config))) {
@@ -167,6 +164,24 @@ pub unsafe extern "C" fn infinity_gone(server: *const Server, out: *mut Infinity
         give(out.cast(), player(&p), size);
     }
     1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_own_reset(server: *const Server, id: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(id) = read(id) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| s.own_reset(id))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_own_remove(server: *const Server, id: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(id) = read(id) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| s.own_remove(id))
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -249,6 +264,8 @@ mod tests {
             assert_eq!(infinity_check(none, c"x".as_ptr(), std::ptr::null_mut()), code::ARGUMENT);
             assert_eq!(infinity_entered(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_gone(none, std::ptr::null_mut()), 0);
+            assert_eq!(infinity_own_reset(none, c"own-1".as_ptr()), code::ARGUMENT);
+            assert_eq!(infinity_own_remove(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_announce(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_server_report(none, c"b".as_ptr(), c"1".as_ptr(), std::ptr::null(), 0), code::ARGUMENT);
         }

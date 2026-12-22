@@ -6,7 +6,7 @@
 //! - [`signin`], [`social`], [`scores`]: a sign-in from inside the game; friends and invitations; leaderboards.
 //! - [`ffi`]: the C functions.
 //! - [`line`]: the encrypted line between two players; [`token`]: the passes that prove who they are.
-//! - [`server`]: the other side: a game's own server.
+//! - [`server`]: the other side: a game's own server; [`own`]: the accounts it may keep itself.
 //! - [`listing`], [`account`], [`session`], [`http`]: the list, the shared sign-in, and how the services are asked.
 
 pub mod account;
@@ -14,6 +14,7 @@ pub mod ffi;
 pub mod http;
 pub mod line;
 pub mod listing;
+pub mod own;
 pub mod rooms;
 pub mod run;
 pub mod scores;
@@ -83,6 +84,7 @@ impl Default for Log {
         Log::new(|_| ())
     }
 }
+
 /// Keeps a file for this program alone, for as long as it is open. Whoever ended just now may hold it for a moment
 /// longer: on Linux, a program that it had started and that has not begun yet does.
 pub(crate) fn lock_file(file: &std::fs::File) -> bool {
