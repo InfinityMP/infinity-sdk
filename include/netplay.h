@@ -77,6 +77,21 @@ enum {                     /* why a join ended: NetplayGame.join_failed */
     NETPLAY_GONE = 5
 };
 
+/* A line of a leaderboard, or of a match's result. */
+typedef struct NetplayScore {
+    uint32_t size;
+    uint32_t place;            /* 1 is the best. 0 in a result */
+    int64_t score;
+    int64_t when;              /* Unix seconds. 0 in a result */
+    char name[48];
+    char id[64];               /* NetplayPlayer.id */
+    uint8_t info[64];          /* the game's own, carried as it is: the first info_size */
+    uint32_t info_size;
+    uint32_t me;               /* 1: the player on this computer */
+} NetplayScore;
+
+enum { NETPLAY_SCORES_ALL = 0, NETPLAY_SCORES_FRIENDS = 1, NETPLAY_SCORES_AROUND_ME = 2 };
+
 /* What the game offers. It stays valid until the provider's stop returned. */
 typedef struct NetplayGame {
     uint32_t size;
@@ -104,6 +119,9 @@ typedef struct NetplayGame {
     /* NETPLAY_SERVER */
     /* The player chose this server outside the game: play there. */
     void (*join_server)(void *ctx, const char *address);
+
+    /* The answer to scores: these rows, of total players on the board. total 0 and no rows: it could not be had. */
+    void (*scores_found)(void *ctx, uint32_t request, const NetplayScore *rows, uint32_t count, uint32_t total);
 } NetplayGame;
 
 enum {                     /* what NetplayProvider.inbound did with a datagram */
@@ -151,6 +169,14 @@ typedef struct NetplayProvider {
     void (*server)(void *user, const char *address, NetplayServer *out);
     /* The game is on this server now; NULL: it left. Friends see it, and can follow. */
     void (*playing_on)(void *user, const char *address);
+
+    /* Leaderboards, whatever the shape */
+    /* A match ended like this. In a room every player's game reports the whole result, with the same text for match:
+     * the provider decides from that what counts. */
+    void (*report)(void *user, const char *board, const char *match, const NetplayScore *results, uint32_t count);
+    /* Up to 100 rows from this place on, answered with NetplayGame.scores_found and the same request. which:
+     * NETPLAY_SCORES_*. 0: there are no leaderboards. */
+    int (*scores)(void *user, uint32_t request, const char *board, uint32_t which, uint32_t first, uint32_t count);
 } NetplayProvider;
 
 /* A provider's library exports this. It returns its table, or NULL when it cannot serve this game. */

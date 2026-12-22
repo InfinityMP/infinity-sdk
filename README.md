@@ -1,9 +1,17 @@
 # Infinity SDK
 
-Online play for games that don't have it: accounts, friends, invitations, rooms that work through any router, and a list
-of servers. It knows nothing about any game, so it fits all of them.
+Online play for games that don't have it: accounts, friends, invitations, rooms that work through any router, a list of
+servers, and leaderboards. It knows nothing about any game, so it fits all of them.
 
-> **Design stage.** The interfaces are here to read and discuss. The library behind them isn't written yet.
+> **Early days.** The interfaces can still change, and only part of the library behind them is written.
+
+| | |
+| --- | --- |
+| **Works** | Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Passes for servers. Games with their own socket |
+| **Not yet** | Signing in from the game (the Infinity Launcher does it), friends, invitations, leaderboards, a server's own accounts, `infinity_server.h`, the `netplay.h` plugin |
+
+A function that isn't written yet isn't in the library, so your linker tells you. It runs on Windows and Linux, the Steam
+Deck included.
 
 ## Pick your way in
 
@@ -24,12 +32,33 @@ always did.
 - **Rooms.** One player hosts and the others join, from the list, by a code or by invitation. Players connect directly
   when their routers allow it, else through a relay. Every packet is encrypted, and every name is proven.
 - **Servers.** Yours appears in the list, and a pass tells it who each player is, even while Infinity is down.
+- **Leaderboards.** Your server reports the scores, or the players of a room do, and then a score counts only when most of
+  the others agree.
+
+Players come in with their Infinity account. A server that wants name-and-PIN accounts of its own can turn them on. They
+are off unless you ask for them.
 
 ## What stays yours
 
-The game itself: its rules, its protocol, matchmaking, saves and scores. The SDK carries your packets and doesn't look
-inside.
+The game itself: its rules, its protocol, matchmaking and saves. The SDK carries your packets and doesn't look inside.
+
+## Try it with nobody else
+
+`infinity-dev` is a whole Infinity on your own computer, with four made-up players. You need [Rust](https://rustup.rs) and a
+C compiler.
+
+```sh
+cargo build -p infinity -p infinity-dev
+cc -Iinclude examples/room.c -Ltarget/debug -linfinity -o room
+
+infinity-dev network examplemp             # in one window
+infinity-dev play Ann ./room host          # in another: it shows a code
+infinity-dev play Bob ./room join <code>   # and in a third
+```
+
+`cargo test -p infinity` checks the library, and `cargo test -p infinity-dev` has real players meet on that network.
 
 ## Licence
 
-[MIT](LICENSE). Use it in any project, open or closed.
+[MIT](LICENSE): use the SDK in any project, open or closed. `infinity-dev` contains the network's own servers, so it is
+[AGPL-3.0](crates/infinity-dev/LICENSE). It is a tool for developers, and no part of it goes into a game.

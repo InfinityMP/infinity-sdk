@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * infinity.h, version 1: accounts, friends, invitations, rooms and servers for any multiplayer game.
+ * infinity.h, version 1: accounts, friends, invitations, rooms, servers and leaderboards for any multiplayer game.
  *
  * A game that already speaks netplay.h needs none of this: the ready-made Infinity plugin does it all. Use this header
  * when you write your own game or plugin.
@@ -17,7 +17,7 @@
  *   - Functions that act return INFINITY_OK or an INFINITY_E_*. Functions that fill a list return how many there are,
  *     and write at most cap of them.
  *   - Texts are UTF-8 and end with a zero.
- *   - The game never sees a password, a PIN or an account key. There is no function that gives one. */
+ *   - The game never sees an Infinity password, PIN or account key. There is no function that gives one. */
 #ifndef INFINITY_H
 #define INFINITY_H
 
@@ -53,12 +53,17 @@ enum {
 
 /* ---- Start and stop ------------------------------------------------------------------------------------------- */
 
+enum {                              /* InfinityConfig.flags */
+    INFINITY_OWN_ACCOUNTS = 1       /* a server may also take name-and-PIN accounts of its own: infinity_own_sign_in.
+                                       Without it players come in with Infinity alone, which is the usual way */
+};
+
 typedef struct InfinityConfig {
     uint32_t size;
-    uint32_t flags;                 /* 0 */
+    uint32_t flags;                 /* 0, or INFINITY_OWN_ACCOUNTS */
     const char *game;               /* the game's id on the network: "examplemp" */
     const char *version;            /* players meet only with the same one: "1.4.0" */
-    const char *data_folder;        /* a folder this game may write to */
+    const char *data_folder;        /* a folder this game may write to: it keeps a small key there */
     const char *identity;           /* NULL: Infinity. Another network's Identity service, or infinity-dev's */
     const char *beholder;           /* NULL: Infinity. The same, for the list of rooms and servers */
     void (*log)(void *user, const char *line); /* may be NULL; may come from any thread; never holds a secret */
@@ -68,7 +73,8 @@ typedef struct InfinityConfig {
 /* Starts it. When the Infinity Launcher or another Infinity game signed the player in on this computer, they are signed
  * in here too. */
 INFINITY_API int infinity_open(const InfinityConfig *config, Infinity **out);
-/* Leaves the room and stops. Nothing of it runs once it returned. */
+/* Leaves the room and stops. Nothing of it runs once it returned. The one call that may take a moment: a request on its
+ * way is waited for. With a socket of your own, call infinity_leave first and send what infinity_next still gives. */
 INFINITY_API void infinity_close(Infinity *inf);
 INFINITY_API uint32_t infinity_version(void);
 
@@ -83,8 +89,9 @@ enum {                              /* InfinityEvent.kind                 and wh
     INFINITY_EV_PEER_JOINED = 6,    /* peer, name */
     INFINITY_EV_PEER_LEFT = 7,      /* peer, name, text (why) */
     INFINITY_EV_PASS = 8,           /* infinity_server_pass has one for text (the server), or error */
-    INFINITY_EV_PLAY = 9            /* the player chose this outside the game: id (give it to infinity_join), or text
+    INFINITY_EV_PLAY = 9,           /* the player chose this outside the game: id (give it to infinity_join), or text
                                        (a server's address) */
+    INFINITY_EV_SCORES = 10         /* infinity_scores has the rows of the board in text, or error */
 };
 
 typedef struct InfinityEvent {
@@ -123,12 +130,21 @@ typedef struct InfinityAccount {
 } InfinityAccount;
 
 INFINITY_API int infinity_account(Infinity *inf, InfinityAccount *out);
-/* Starts a sign-in in the player's browser. Not needed when the Launcher signed them in. */
+/* Starts a sign-in in the player's browser. Not needed when the Launcher signed them in. INFINITY_E_REFUSED when only
+ * the Launcher can. */
 INFINITY_API int infinity_sign_in(Infinity *inf);
 INFINITY_API int infinity_sign_in_name(Infinity *inf, const char *gamertag);
 INFINITY_API int infinity_sign_in_cancel(Infinity *inf);
 /* Signs out of every Infinity game on this computer. */
 INFINITY_API int infinity_sign_out(Infinity *inf);
+
+/* Signs in to this one server with an account of the server's own, instead of the Infinity one: for servers that keep
+ * their own, and only with INFINITY_OWN_ACCOUNTS. create 1: make it now. The player types name and PIN in the game, so
+ * offer it as the second choice, and never ask for an Infinity PIN here. Such a player has no friends, rooms or
+ * leaderboards on Infinity. Answered like infinity_server_pass, which then gives that account's pass; name NULL goes
+ * back to Infinity. */
+INFINITY_API int infinity_own_sign_in(Infinity *inf, const char *address, const char *name, const char *pin,
+                                      uint32_t create);
 
 /* ---- Friends and invitations ---------------------------------------------------------------------------------- */
 
@@ -200,7 +216,7 @@ typedef struct InfinityRoomInfo {
     uint32_t size;
     uint32_t max_players;
     uint32_t players;               /* 0: those connected here. Else what the game counts (two on one screen, say) */
-    uint32_t hidden;                /* 1: not listed; friends with an invitation or the code still get in */
+    uint32_t hidden;                /* 1: infinity_listings leaves it out; an invitation or the code still opens it */
     const char *name;
     const uint8_t *data;            /* the game's own description (map, mode): at most 200 bytes */
     uint32_t data_size;
@@ -213,7 +229,7 @@ typedef struct InfinityRoom {
     uint32_t size;
     uint32_t state;                 /* INFINITY_ROOM_* */
     uint32_t me;                    /* this player's peer number; the host is always 1 */
-    uint32_t peers;
+    uint32_t peers;                 /* the others in it: infinity_peers */
     char id[64];
     char code[16];                  /* to read out or type: "K7Q2-M9XD" */
     char name[64];
@@ -225,14 +241,17 @@ typedef struct InfinityPeer {
     uint32_t peer;
     uint32_t relayed;               /* 1: through the relay, a little slower */
     uint32_t ping_ms;
-    char name[32];                  /* proven: the network vouches for both */
+    char name[32];                  /* see below */
     char id[64];
     uint8_t ip[4];                  /* the made-up address that stands for this player: infinity_outbound */
     uint16_t port;
     uint16_t zero;
 } InfinityPeer;
 
-/* Opens a room, or changes the one that is open. */
+/* Who a peer is, name and id: the network vouches to the host for every player, and to every player for the host. Of
+ * the other players in it, a player hears from the host. What they send each other goes through the host too. */
+
+/* Opens a room, or changes the one that is open. At most 64 players. */
 INFINITY_API int infinity_host(Infinity *inf, const InfinityRoomInfo *info);
 /* A listing's, friend's or invitation's id, or a code the player typed. For a server, INFINITY_EV_PLAY names it. */
 INFINITY_API int infinity_join(Infinity *inf, const char *id_or_code);
@@ -246,7 +265,8 @@ INFINITY_API int infinity_kick(Infinity *inf, uint32_t peer);
  * may be lost or arrive out of order, as with UDP. */
 enum { INFINITY_EVERYONE = 0, INFINITY_MAX_PACKET = 8192 };
 INFINITY_API int infinity_send(Infinity *inf, uint32_t peer, const void *data, uint32_t length);
-/* The next packet's length, and who sent it; 0 when there is none. */
+/* The next packet's length, and who sent it; 0 when there is none. One longer than cap is dropped, so give it
+ * INFINITY_MAX_PACKET. */
 INFINITY_API int infinity_receive(Infinity *inf, uint32_t *peer, void *out, uint32_t cap);
 
 /* Packets, for a game with a UDP socket of its own (most existing games). Its players are then the made-up addresses in
@@ -267,6 +287,51 @@ INFINITY_API int infinity_next(Infinity *inf, void *out, uint32_t cap, uint8_t i
 INFINITY_API int infinity_server_pass(Infinity *inf, const char *address, char *out, uint32_t cap);
 /* The game plays there now, so friends see it and can follow; NULL: it left. */
 INFINITY_API int infinity_playing_on(Infinity *inf, const char *address);
+
+/* ---- Leaderboards --------------------------------------------------------------------------------------------- */
+
+/* A game's boards are set up once, with the game: each has an id ("laps-canyon"), what is better (more or less), what is
+ * kept of a player (the best, the sum or the last), whether it starts anew each week or month, and whose word counts:
+ *   the server's    a game with its own server: infinity_server_report. The surest
+ *   the players'    a room's match: every player's game reports the whole result, and a player's line counts when more
+ *                   than half of the others say the same. So one player with a changed game gains nothing
+ *   the player's    playing alone: nobody can check it, and the board says so */
+
+typedef struct InfinityResult {
+    uint32_t size;
+    uint32_t peer;                  /* INFINITY_ME, or another player in the room */
+    int64_t score;
+    uint8_t info[64];               /* the game's own, shown back in InfinityScore (car, map): the first info_size */
+    uint32_t info_size;
+    uint32_t zero;
+} InfinityResult;
+
+enum { INFINITY_ME = 0 };
+
+/* This is how it ended. In a room, every player's game calls it with the same players and scores. match: the same text in
+ * each of them, and another for each match in this room ("3"); NULL when playing alone. It is kept and sent again while
+ * the network does not answer. */
+INFINITY_API int infinity_report(Infinity *inf, const char *board, const char *match, const InfinityResult *results,
+                                 uint32_t count);
+
+typedef struct InfinityScore {
+    uint32_t size;
+    uint32_t place;                 /* 1 is the best; players with the same score share a place */
+    int64_t score;
+    int64_t when;                   /* Unix seconds */
+    uint32_t me;                    /* 1: this player */
+    uint32_t info_size;
+    char name[32];
+    char id[64];
+    uint8_t info[64];
+} InfinityScore;
+
+enum { INFINITY_SCORES_ALL = 0, INFINITY_SCORES_FRIENDS = 1, INFINITY_SCORES_AROUND_ME = 2 };
+
+/* Asks for up to 100 rows of a board, from this place on (1 is the top): INFINITY_EV_SCORES when they are there. */
+INFINITY_API int infinity_scores_ask(Infinity *inf, const char *board, uint32_t which, uint32_t first, uint32_t count);
+/* The rows last asked for, and how many players the whole board has (total may be NULL). */
+INFINITY_API int infinity_scores(Infinity *inf, InfinityScore *out, uint32_t cap, uint32_t *total);
 
 #ifdef __cplusplus
 }
