@@ -282,6 +282,8 @@ INFINITY_API int infinity_next(Infinity *inf, void *out, uint32_t cap, uint8_t i
 
 /* ---- Servers -------------------------------------------------------------------------------------------------- */
 
+#define INFINITY_MAX_PASS 1025      /* the longest pass, with the zero at its end: room for one */
+
 /* A pass that proves to this one server who the player is: INFINITY_OK and the pass, or INFINITY_WAIT and
  * INFINITY_EV_PASS later. It lasts minutes and is renewed by itself: ask again before each use. */
 INFINITY_API int infinity_server_pass(Infinity *inf, const char *address, char *out, uint32_t cap);

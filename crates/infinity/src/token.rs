@@ -55,6 +55,8 @@ pub struct Player {
     pub name: String,
     /// The account, which stays when the gamertag changes.
     pub id: String,
+    /// When the pass was made, and when it runs out (Unix seconds).
+    pub since: u64,
     pub until: u64,
 }
 
@@ -106,6 +108,15 @@ impl Keyring {
 
     /// Who `token` says the player is, when it is made out to `audience` and good at `now` (Unix seconds).
     pub fn check(&mut self, token: &str, audience: &str, now: u64) -> Result<Player, Bad> {
+        let player = self.signed(token, audience)?;
+        if now > player.until.saturating_add(SKEW_SECS) || player.since > now.saturating_add(SKEW_SECS) {
+            return Err(Bad::Expired);
+        }
+        Ok(player)
+    }
+
+    /// [`Keyring::check`] without the time: whose pass it is, or was.
+    pub fn signed(&mut self, token: &str, audience: &str) -> Result<Player, Bad> {
         if token.len() > crate::line::TOKEN {
             return Err(Bad::Invalid);
         }
@@ -129,11 +140,8 @@ impl Keyring {
         if text("aud") != audience {
             return Err(Bad::OtherPlace);
         }
-        let (Some(iat), Some(exp)) = (c["iat"].as_u64(), c["exp"].as_u64()) else { return Err(Bad::Invalid) };
-        if now > exp.saturating_add(SKEW_SECS) || iat > now.saturating_add(SKEW_SECS) {
-            return Err(Bad::Expired);
-        }
-        let player = Player { name: crate::clean(text("name"), 31), id: crate::clean(text("uid"), 63), until: exp };
+        let (Some(since), Some(until)) = (c["iat"].as_u64(), c["exp"].as_u64()) else { return Err(Bad::Invalid) };
+        let player = Player { name: crate::clean(text("name"), 31), id: crate::clean(text("uid"), 63), since, until };
         if player.name.is_empty() || player.id.is_empty() { Err(Bad::Invalid) } else { Ok(player) }
     }
 }
@@ -244,7 +252,10 @@ pub mod tests {
         let (join, host) = (audience(&room, Side::Joiner), audience(&room, Side::Host));
         assert_ne!(join, host);
         let t = sign(&key, "Ann", &join, 1000);
-        assert_eq!(r.check(&t, &join, 1100), Ok(Player { name: "Ann".into(), id: "uid-Ann".into(), until: 1600 }));
+        assert_eq!(
+            r.check(&t, &join, 1100),
+            Ok(Player { name: "Ann".into(), id: "uid-Ann".into(), since: 1000, until: 1600 })
+        );
         assert_eq!(r.check(&t, &host, 1100), Err(Bad::OtherPlace), "a joiner's pass never makes a host");
         assert_eq!(r.check(&t, &audience(&[8; 32], Side::Joiner), 1100), Err(Bad::OtherPlace));
         assert_eq!(r.check(&t, &join, 1700), Err(Bad::Expired));

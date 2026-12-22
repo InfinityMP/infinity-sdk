@@ -20,16 +20,20 @@ typedef struct InfinityServerConfig {
     uint32_t flags;                 /* 0, or INFINITY_OWN_ACCOUNTS: this server also keeps name-and-PIN accounts */
     const char *game;               /* "examplegame" */
     const char *version;
-    const char *address;            /* the public address players connect to, exactly: passes are made out to it */
-    const char *key_file;           /* made on the first start. It is what makes this server official: keep a copy. Its
-                                       own accounts are kept beside it */
+    const char *address;            /* the public address players connect to, exactly: passes are made out to it.
+                                       "https://play.example.net:7000" */
+    const char *key_file;           /* made on the first start. It is what makes this server official: keep a copy, and
+                                       let nobody else read it. Two servers never share one. The server's own accounts
+                                       and the network's keys are kept beside it */
     const char *identity;           /* NULL: Infinity */
     const char *beholder;           /* NULL: Infinity */
     void (*log)(void *user, const char *line);
     void *user;
 } InfinityServerConfig;
 
+/* INFINITY_E_ARGUMENT: the log says what is wrong. */
 INFINITY_API int infinity_server_open(const InfinityServerConfig *config, InfinityServer **out);
+/* Takes the server off the list, so it may take a few seconds. */
 INFINITY_API void infinity_server_close(InfinityServer *server);
 
 typedef struct InfinityPlayer {
@@ -42,17 +46,21 @@ typedef struct InfinityPlayer {
 } InfinityPlayer;
 
 /* Who brings this pass: INFINITY_OK, or INFINITY_E_REFUSED when it is not good, not for this server or out of date.
- * Checked here, with no call to the network, so players get in even while Infinity is down. */
+ * Checked here, with no call to the network, so players get in even while Infinity is down. INFINITY_WAIT: the network's
+ * keys are on their way, which is so for a moment after the very first start: ask again, for some seconds at most. */
 INFINITY_API int infinity_check(InfinityServer *server, const char *pass, InfinityPlayer *out);
 
-/* The player who brought this pass plays here until infinity_left. While they do, the network is asked now and then
- * whether they still may. */
+/* The player who brought this pass plays here until infinity_left, which takes InfinityPlayer.id. While they do, the
+ * network is asked now and then whether they still may. One player is here once, however often they connect. */
 INFINITY_API int infinity_entered(InfinityServer *server, const char *pass);
 INFINITY_API int infinity_left(InfinityServer *server, const char *id);
-/* The next player who may no longer play (banned, or the account is gone): 1, or 0 when there is none. */
+/* The next player who may no longer play (banned, or the account is gone): 1, or 0 when there is none. Put them out: they
+ * need no infinity_left, and the passes they have are refused from now on. */
 INFINITY_API int infinity_gone(InfinityServer *server, InfinityPlayer *out);
 
-/* Lists the server, or changes what the list says. Renewed by itself until infinity_server_close. */
+/* Lists the server, or changes what the list says: call it as often as you like. Renewed by itself until
+ * infinity_server_close. INFINITY_E_ARGUMENT: no name, a region that is not letters, digits and dashes, or an address
+ * that is not public, which the list does not take. */
 INFINITY_API int infinity_announce(InfinityServer *server, const char *name, const char *region, uint32_t players,
                                    uint32_t max_players);
 

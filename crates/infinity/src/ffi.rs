@@ -5,6 +5,21 @@
 
 #![allow(clippy::missing_safety_doc)] // the contract is in the header
 
+/// What C has to say of these structs, for a compiler to check: their sizes, and where each field is.
+#[cfg(test)]
+macro_rules! same {
+    ($header:literal $($t:ident { $($f:ident),* })*) => {{
+        let mut c = format!("#include <stddef.h>\n#include \"{}\"\n", $header);
+        $(
+            c += &format!("_Static_assert(sizeof({0}) == {1}, \"{0}\");\n", stringify!($t), std::mem::size_of::<$t>());
+            $(c += &format!("_Static_assert(offsetof({0}, {1}) == {2}, \"{0}.{1}\");\n", stringify!($t), stringify!($f), std::mem::offset_of!($t, $f));)*
+        )*
+        c
+    }};
+}
+
+pub mod server;
+
 use crate::listing::Kind;
 use crate::rooms::{Came, Event, Info, Stage};
 use crate::run::{Infinity, Settings, Sign, Told};
@@ -32,7 +47,7 @@ pub struct InfinityConfig {
     data_folder: *const c_char,
     identity: *const c_char,
     beholder: *const c_char,
-    log: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    log: Option<LogFn>,
     user: *mut c_void,
 }
 
@@ -233,6 +248,22 @@ impl User {
     }
 }
 
+type LogFn = unsafe extern "C" fn(*mut c_void, *const c_char);
+
+/// # Safety
+/// The game's own function and pointer, as the header asks for them.
+unsafe fn log_of(log: Option<LogFn>, user: *mut c_void) -> Log {
+    log.map_or_else(Log::default, |log| {
+        let user = User(user);
+        Log::new(move |line| {
+            if let Ok(line) = CString::new(line.replace('\0', " ")) {
+                // SAFETY: the game's, with a text that lives until it returns.
+                unsafe { log(user.get(), line.as_ptr()) };
+            }
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn infinity_version() -> u32 {
     VERSION
@@ -252,14 +283,7 @@ pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut 
         let c = &*config;
         let (Some(game), Some(version)) = (read(c.game), read(c.version)) else { return code::ARGUMENT };
 
-        let log = c.log.map_or_else(Log::default, |log| {
-            let user = User(c.user);
-            Log::new(move |line| {
-                if let Ok(line) = CString::new(line.replace('\0', " ")) {
-                    log(user.get(), line.as_ptr());
-                }
-            })
-        });
+        let log = log_of(c.log, c.user);
         let folder = read(c.data_folder).unwrap_or(".");
         let mut settings = Settings::usual(game, version, folder.as_ref(), log);
         for (given, usual) in [(c.identity, &mut settings.identity), (c.beholder, &mut settings.beholder)] {
@@ -663,20 +687,31 @@ mod tests {
         assert_eq!(unsafe { give_all(room.as_mut_ptr().cast::<InfinityPeer>(), 2, vec![peer(9)]) }, code::ARGUMENT);
     }
 
+    /// A C compiler takes this.
+    pub fn compiles(name: &str, c: &str) {
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-header-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("same.c"), c).unwrap();
+        let target = if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" };
+        let built = cc::Build::new()
+            .cargo_metadata(false)
+            .opt_level(0)
+            .host(target)
+            .target(target)
+            .std("c11")
+            .include(concat!(env!("CARGO_MANIFEST_DIR"), "/../../include"))
+            .out_dir(&dir)
+            .file(dir.join("same.c"))
+            .try_compile("same");
+        std::fs::remove_dir_all(&dir).unwrap();
+        built.unwrap();
+    }
+
     /// A C compiler reads the header, and finds every struct and field where this file has it.
     #[test]
     fn the_header_says_the_same() {
-        macro_rules! same {
-            ($($t:ident { $($f:ident),* })*) => {{
-                let mut c = String::from("#include <stddef.h>\n#include \"infinity.h\"\n");
-                $(
-                    c += &format!("_Static_assert(sizeof({0}) == {1}, \"{0}\");\n", stringify!($t), std::mem::size_of::<$t>());
-                    $(c += &format!("_Static_assert(offsetof({0}, {1}) == {2}, \"{0}.{1}\");\n", stringify!($t), stringify!($f), std::mem::offset_of!($t, $f));)*
-                )*
-                c
-            }};
-        }
         let c = same! {
+            "infinity.h"
             InfinityConfig { size, flags, game, version, data_folder, identity, beholder, log, user }
             InfinityEvent { size, kind, error, peer, id, name, text }
             InfinityAccount { size, state, online, name, id, avatar_url, code, url, message }
@@ -689,6 +724,7 @@ mod tests {
         for (name, value) in [
             ("INFINITY_VERSION", VERSION as i32),
             ("INFINITY_MAX_PACKET", crate::rooms::PACKET as i32),
+            ("INFINITY_MAX_PASS", crate::line::TOKEN as i32 + 1),
             ("INFINITY_WAIT", code::WAIT),
             ("INFINITY_E_ARGUMENT", code::ARGUMENT),
             ("INFINITY_E_SIGNED_OUT", code::SIGNED_OUT),
@@ -708,22 +744,7 @@ mod tests {
         ] {
             numbers += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
         }
-        let dir = std::env::temp_dir().join(format!("infinity-sdk-header-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("same.c"), c + &numbers).unwrap();
-        let target = if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" };
-        let built = cc::Build::new()
-            .cargo_metadata(false)
-            .opt_level(0)
-            .host(target)
-            .target(target)
-            .std("c11")
-            .include(concat!(env!("CARGO_MANIFEST_DIR"), "/../../include"))
-            .out_dir(&dir)
-            .file(dir.join("same.c"))
-            .try_compile("same");
-        std::fs::remove_dir_all(&dir).unwrap();
-        built.unwrap();
+        compiles("game", &(c + &numbers));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! - [`run`]: the threads around it: one for the socket and time, one for Beholder, one for the Identity service.
 //! - [`ffi`]: the C functions.
 //! - [`line`]: the encrypted line between two players; [`token`]: the passes that prove who they are.
+//! - [`server`]: the other side: a game's own server.
 //! - [`listing`], [`account`], [`session`], [`http`]: the list, the shared sign-in, and how the services are asked.
 
 pub mod account;
@@ -14,6 +15,7 @@ pub mod line;
 pub mod listing;
 pub mod rooms;
 pub mod run;
+pub mod server;
 pub mod session;
 pub mod token;
 

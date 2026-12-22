@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `infinity-dev`: see the help below.
 
-use infinity_dev::{ATTRIBUTION, Network, PLAYERS, Ports, accounts, answers};
+use infinity_dev::{ATTRIBUTION, Lists, Network, PLAYERS, Ports, accounts, answers};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
@@ -10,6 +10,10 @@ A whole Infinity on this computer, for testing a game with nobody else and no ac
 
   infinity-dev network <game> [player ...]
       Starts it for the game with this id, until Ctrl-C. The players are Ann, Bob, Cid and Dan, or those you name.
+      Type ban <player> or unban <player> there, to see what your game does.
+
+  infinity-dev servers <game> [player ...]
+      The same, for a game that lists servers and not its players' rooms.
 
   infinity-dev play <player> <program> [argument ...]
       Starts a program as one of the players. Nothing in the program changes: it is signed in to this network.
@@ -26,16 +30,31 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("infinity-dev")
 }
 
-fn network(game: &str, players: Vec<String>) -> Result<(), String> {
+/// What is typed into the network's window.
+fn listen_to_keys(n: Network) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            let done = match line.trim().split_once(' ') {
+                Some(("ban", who)) => n.ban(who.trim(), true),
+                Some(("unban", who)) => n.ban(who.trim(), false),
+                _ => false,
+            };
+            println!("{}", if done { "done" } else { "ban <player>, or unban <player>" });
+        }
+    });
+}
+
+fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String> {
     let players = if players.is_empty() { PLAYERS.map(String::from).to_vec() } else { players };
     if answers(Ports::USUAL.identity).is_some() {
         return Err("it is running already".into());
     }
     let run = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     run.block_on(async {
-        let n = Network::start(game, &players, &folder(), Ports::USUAL).await?;
+        let n = Network::start(game, lists, &players, &folder(), Ports::USUAL).await?;
         println!("Infinity on this computer, for {game}.\n  players   {}", players.join(", "));
         println!("  identity  {}\n  beholder  {}\n\n{ATTRIBUTION}\n\nCtrl-C stops it.", n.identity, n.beholder);
+        listen_to_keys(n);
         tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
     })?;
     // Only what was made here.
@@ -68,7 +87,10 @@ fn main() -> ExitCode {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let word = |n: usize| a.get(n).map(String::as_str);
     let r = match (word(0), word(1), word(2)) {
-        (Some("network"), Some(game), _) => network(game, a[2..].to_vec()).map(|()| ExitCode::SUCCESS),
+        (Some(what @ ("network" | "servers")), Some(game), _) => {
+            let lists = if what == "network" { Lists::Rooms } else { Lists::Servers };
+            network(game, lists, a[2..].to_vec()).map(|()| ExitCode::SUCCESS)
+        }
         (Some("play"), Some(player), Some(program)) => play(player, program, &a[3..]),
         _ => {
             println!("{HELP}\n{ATTRIBUTION}");

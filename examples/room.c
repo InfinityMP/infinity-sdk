@@ -18,6 +18,7 @@ int main(int argc, char **argv) {
     InfinityConfig config = {.size = sizeof config, .game = "examplegame", .version = "1.0.0", .data_folder = "."};
     Infinity *inf;
     int started = 0;
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2 || infinity_open(&config, &inf) != INFINITY_OK) return 1;
     for (;;) {
         InfinityEvent e = {.size = sizeof e};

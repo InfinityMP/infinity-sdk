@@ -37,10 +37,19 @@ impl Ports {
     pub const USUAL: Ports = Ports { identity: 7461, beholder: 7462, relay: 7463 };
 }
 
+/// What the game lists: its players' rooms, or its servers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lists {
+    Rooms,
+    Servers,
+}
+
 pub struct Network {
     pub identity: String,
     pub beholder: String,
     folder: PathBuf,
+    accounts: Accounts,
+    _ports: std::net::UdpSocket,
 }
 
 /// Where a player's account file is, in the network's folder.
@@ -68,21 +77,28 @@ fn serve(l: TcpListener, app: Router) {
     tokio::spawn(async move { axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await });
 }
 
-/// Two neighbouring ports for each relay session, from here on: a stretch that is free now.
-fn session_ports() -> Result<(u16, u16), String> {
-    let free = |from: u16| (from..from + 16).all(|p| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, p)).is_ok());
+/// Two neighbouring ports for each relay session: a stretch that is free, and a socket just before it, which keeps
+/// other networks away for as long as it is there.
+fn session_ports() -> Result<((u16, u16), std::net::UdpSocket), String> {
+    let bind = |p: u16| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, p));
+    let take = |at: u16| bind(at).ok().filter(|_| (at + 1..at + 17).all(|p| bind(p).is_ok()));
     // Somebody else may have thousands in a row: WSL, for one, keeps a block of them for Linux.
     [47_000, 38_000, 29_000, 20_000]
         .iter()
-        .flat_map(|from| (0..40).map(move |n| from + n * 16))
-        .find(|f| free(*f))
-        .map(|f| (f, f + 15))
+        .flat_map(|from| (0..40).map(move |n| from + n * 17))
+        .find_map(|at| take(at).map(|held| ((at + 1, at + 16), held)))
         .ok_or_else(|| "no free ports for the relay".into())
 }
 
 impl Network {
     /// Starts it for the game with this id. The players' account files go into `folder`, one folder for each.
-    pub async fn start(game: &str, players: &[String], folder: &Path, ports: Ports) -> Result<Network, String> {
+    pub async fn start(
+        game: &str,
+        lists: Lists,
+        players: &[String],
+        folder: &Path,
+        ports: Ports,
+    ) -> Result<Network, String> {
         let registry = Registry::open(None, &[], 365).map_err(|e| e.to_string())?;
         let clock = identity::http::system_clock();
         for name in players {
@@ -96,15 +112,17 @@ impl Network {
         }
         let issuer = Issuer::new(identity.clone(), "dev", SigningKey::from_bytes(&key()), 600);
         let accounts = Accounts::new(registry, None, clock, Arc::new(NoSeats));
-        serve(listener, identity::provider::router(Provider::new(accounts, issuer, "infinity-dev")));
+        serve(listener, identity::provider::router(Provider::new(accounts.clone(), issuer, "infinity-dev")));
 
         let passes = SigningKey::from_bytes(&key());
         let control = UdpSocket::bind((Ipv4Addr::LOCALHOST, ports.relay)).await.map_err(err("the relay"))?;
         let at = control.local_addr().map_err(err("the relay"))?;
-        let config = beholder_relay::Config::new(at, session_ports()?, passes.verifying_key());
+        let (stretch, held) = session_ports()?;
+        let config = beholder_relay::Config::new(at, stretch, passes.verifying_key());
         tokio::spawn(beholder_relay::run(config, control));
 
-        let kind = format!("[[game]]\nid = \"{game}\"\ntitle = \"{game}\"\nkind = \"room\"\n");
+        let kind = if lists == Lists::Rooms { "room" } else { "server" };
+        let kind = format!("[[game]]\nid = \"{game}\"\ntitle = \"{game}\"\nkind = \"{kind}\"\n");
         let games = beholder::games_from_toml(&kind).map_err(|e| format!("the game's id {game:?}: {e}"))?;
         let relay = Relay { addr: at.to_string(), key: passes };
         let state = AppState::new(games, false, beholder_core::http::system_clock()).with_relay(relay);
@@ -117,7 +135,17 @@ impl Network {
                 state.dir().sweep(now);
             }
         });
-        Ok(Network { identity, beholder, folder: folder.into() })
+        Ok(Network { identity, beholder, folder: folder.into(), accounts, _ports: held })
+    }
+
+    /// Bans a player, or lets them play again. False: there is no such player, or nothing to change.
+    pub fn ban(&self, player: &str, banned: bool) -> bool {
+        let (registry, now) = (self.accounts.registry(), identity::http::system_clock()() / 1000);
+        if banned {
+            registry.exists(player, now) && registry.ban_name(player, "test", "infinity-dev", now).unwrap_or(false)
+        } else {
+            registry.unban(player).is_ok_and(|n| n > 0)
+        }
     }
 
     /// What the SDK is opened with to be this player.
@@ -138,4 +166,15 @@ impl Network {
 pub fn answers(port: u16) -> Option<String> {
     let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     std::net::TcpStream::connect_timeout(&at.into(), Duration::from_secs(1)).ok().map(|_| format!("http://{at}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn networks_side_by_side_have_relay_ports_of_their_own() {
+        let all: Vec<_> = (0..3).map(|_| session_ports().unwrap()).collect();
+        assert!(all[0].0 != all[1].0 && all[1].0 != all[2].0 && all[0].0 != all[2].0, "{all:?}");
+    }
 }

@@ -553,7 +553,7 @@ fn who(session: &Session, known: &mut Option<(u64, Player)>) -> Me {
         // The account's id is in every pass: one made out to nobody tells it.
         let token = session.token_for(SELF)?;
         let id = crate::token::account_of(&token).unwrap_or_default();
-        let p = Player { name: crate::clean(&s.name, 31), id, until: 0 };
+        let p = Player { name: crate::clean(&s.name, 31), id, since: 0, until: 0 };
         *known = Some((s.number, p.clone()));
         Ok(p)
     });

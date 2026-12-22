@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: MIT
+//! A game's own server: who its players are, whether they still may play, and its place in the list. Behind
+//! `include/infinity_server.h`, and for servers in Rust.
+//!
+//! A pass is checked here, with the network's public keys and nobody asked. One thread does the rest when it is due:
+//! the keys, the question who may no longer play, and the listing. The keys are kept beside the server's own key, so a
+//! server that starts while the network is down lets players in too.
+
+use crate::http::{Http, Method, QUICK};
+use crate::token::{Bad, Keyring, Player};
+use crate::{Log, canonical, clean, code};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use beholder_proto::{Announce, Withdraw, default_version_ok, public_key_b64, region_ok, sign, valid_endpoint};
+use ed25519_dalek::SigningKey;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+struct Pace {
+    /// The network is asked who may no longer play, and the listing is renewed.
+    every: Duration,
+    /// A listing that changed is renewed sooner, but not more often than this.
+    soon: Duration,
+    /// The keys are fetched again after this, and no sooner than `every` when a pass names one that is not there.
+    keys: Duration,
+}
+const PACE: Pace =
+    Pace { every: Duration::from_secs(30), soon: Duration::from_secs(10), keys: Duration::from_secs(3600) };
+/// The most passes in one question, and questions at a time: the network takes 30 a minute.
+const PASSES: usize = 32;
+const QUESTIONS: usize = 12;
+/// Passes made before the network said no to a player are worth nothing. None is good for longer than this.
+const REMEMBER: u64 = 24 * 3600;
+const GOODBYE: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Default)]
+pub struct Config {
+    pub game: String,
+    pub version: String,
+    /// The address players connect to: passes are made out to it.
+    pub address: String,
+    /// The server's own key, made on the first start.
+    pub key_file: PathBuf,
+    pub identity: String,
+    pub beholder: String,
+    pub log: Log,
+}
+
+/// What the list says of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shown {
+    name: String,
+    region: String,
+    players: u32,
+    max: u32,
+}
+
+struct Seated {
+    player: Player,
+    pass: String,
+    /// When the network was last asked about them.
+    asked: Option<Instant>,
+}
+
+#[derive(Default)]
+struct State {
+    seated: HashMap<String, Seated>,
+    gone: VecDeque<Player>,
+    /// The accounts of those, and when (Unix seconds).
+    refused: HashMap<String, u64>,
+    /// When the keys last came.
+    keys: Option<Instant>,
+    shown: Option<Shown>,
+    /// The list does not say what [`State::shown`] says.
+    changed: bool,
+    stop: bool,
+}
+
+struct Shared {
+    config: Config,
+    pace: Pace,
+    key: SigningKey,
+    ring: Mutex<Keyring>,
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+pub struct Server {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Windows' word for a file somebody else has open.
+const SHARED: i32 = if cfg!(windows) { 32 } else { i32::MIN };
+
+/// The server's key, made when there is none. The file stays locked while the server runs: two with one key would take
+/// each other's place in the list.
+fn own_key(path: &Path) -> Result<(SigningKey, File), String> {
+    let mut open = File::options();
+    open.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    // Others may read it, for a copy, but no second server may open it.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 1);
+    let wrong = |e: std::io::Error| format!("{}: {e}", path.display());
+    let taken = || format!("{}: another server is running with this key", path.display());
+    let mut file = open.open(path).map_err(|e| if e.raw_os_error() == Some(SHARED) { taken() } else { wrong(e) })?;
+    #[cfg(unix)]
+    file.try_lock().map_err(|_| taken())?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(wrong)?;
+    if text.trim().is_empty() {
+        let key = SigningKey::from_bytes(&crate::line::random());
+        file.rewind().and_then(|()| writeln!(file, "{}", B64.encode(key.to_bytes()))).map_err(wrong)?;
+        return Ok((key, file));
+    }
+    // Never written over: it may be the one the network knows as official.
+    let seed = B64.decode(text.trim()).ok().and_then(|b| <[u8; 32]>::try_from(b).ok());
+    let seed = seed.ok_or_else(|| format!("{}: this is not a server's key", path.display()))?;
+    Ok((SigningKey::from_bytes(&seed), file))
+}
+
+fn beside(key_file: &Path, more: &str) -> PathBuf {
+    let mut name = key_file.as_os_str().to_owned();
+    name.push(more);
+    name.into()
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn ring(&self) -> MutexGuard<'_, Keyring> {
+        self.ring.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn keys_file(&self) -> PathBuf {
+        beside(&self.config.key_file, ".network")
+    }
+
+    /// The network's keys as they were when the server last ran.
+    fn remember_keys(&self) {
+        let kept = std::fs::read(self.keys_file()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        if let Some(kept) = kept.filter(|k| k["identity"].as_str() == Some(&canonical(&self.config.identity))) {
+            self.ring().fill(&kept);
+        }
+    }
+
+    fn fetch_keys(&self, http: &Http) -> Result<(), String> {
+        let url = format!("{}/identity/v1/keys", canonical(&self.config.identity));
+        let r = http.send(Method::Get, &url, &[], None, QUICK)?;
+        if !r.ok() || !self.ring().fill(&r.body) {
+            return Err(r.code());
+        }
+        self.lock().keys = Some(Instant::now());
+        let keep = json!({"identity": canonical(&self.config.identity), "keys": r.body["keys"]});
+        let _ = std::fs::write(self.keys_file(), keep.to_string());
+        Ok(())
+    }
+
+    /// Asks which of those who play here no longer may.
+    fn check_seated(&self, http: &Http) -> Result<(), String> {
+        // Those who waited longest first, so that a full server gets round to everybody.
+        let mut all: Vec<_> = self.lock().seated.iter().map(|(id, s)| (s.asked, id.clone(), s.pass.clone())).collect();
+        all.sort_unstable();
+        let url = format!("{}/identity/v1/seats/check", canonical(&self.config.identity));
+        for some in all.chunks(PASSES).take(QUESTIONS) {
+            let passes: Vec<&str> = some.iter().map(|s| s.2.as_str()).collect();
+            let body = json!({"aud": self.config.address, "tokens": passes}).to_string();
+            let r = http.send(Method::Post, &url, &[], Some(body.as_bytes()), QUICK)?;
+            if !r.ok() {
+                return Err(r.code());
+            }
+            let mut s = self.lock();
+            for (_, id, _) in some {
+                s.seated.get_mut(id).into_iter().for_each(|p| p.asked = Some(Instant::now()));
+            }
+            for g in r.body["gone"].as_array().into_iter().flatten() {
+                let Some((_, id, pass)) = g["index"].as_u64().and_then(|n| some.get(n as usize)) else { continue };
+                // Not one who left, or came in anew, while we asked.
+                if s.seated.get(id).is_some_and(|p| p.pass == *pass)
+                    && let Some(p) = s.seated.remove(id)
+                {
+                    let reason = clean(g["reason"].as_str().unwrap_or("no reason"), 40);
+                    self.config.log.line(&format!("{} may no longer play: {reason}", p.player.name));
+                    let now = unix();
+                    s.refused.retain(|_, at| *at + REMEMBER > now);
+                    s.refused.insert(id.clone(), now);
+                    s.gone.push_back(p.player);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ask_beholder(&self, http: &Http, what: &str, body: &[u8], wait: Duration) -> Result<(), String> {
+        let game = &self.config.game;
+        let url = format!("{}/v2/{game}/{what}", self.config.beholder.trim_end_matches('/'));
+        let signature = sign(&self.key, what, game, "", body);
+        let r = http.send(Method::Post, &url, &[("Beholder-Signature", &signature)], Some(body), wait)?;
+        if r.ok() { Ok(()) } else { Err(r.code()) }
+    }
+
+    fn announce(&self, http: &Http, s: &Shown) -> Result<(), String> {
+        let c = &self.config;
+        let a = Announce {
+            public_key: public_key_b64(&self.key),
+            issued_at: unix(),
+            name: s.name.clone(),
+            region: s.region.clone(),
+            version: c.version.clone(),
+            players: s.players.min(s.max),
+            capacity: s.max,
+            meta: Default::default(),
+            endpoint: Some(c.address.clone()),
+            // The list takes only public addresses: a network on this computer has none.
+            identity: Some(canonical(&c.identity)).filter(|i| valid_endpoint(i)),
+            candidates: Vec::new(),
+            nat: None,
+        };
+        self.ask_beholder(http, "announce", &serde_json::to_vec(&a).map_err(|e| e.to_string())?, QUICK)
+    }
+
+    fn withdraw(&self, http: &Http) {
+        let w = Withdraw { public_key: public_key_b64(&self.key), issued_at: unix() };
+        if let Ok(body) = serde_json::to_vec(&w) {
+            let _ = self.ask_beholder(http, "withdraw", &body, GOODBYE);
+        }
+    }
+
+    /// The server's thread.
+    fn run(&self) {
+        let http = Http::default();
+        let now = Instant::now();
+        let mut keys = Work { due: now, what: "the network's keys", ..Work::default() };
+        let mut seats = Work { due: now, what: "the question who may still play", ..Work::default() };
+        let mut list = Work { due: now, what: "the listing", ..Work::default() };
+        let mut listed = false;
+        let Pace { every, soon, keys: refresh } = self.pace;
+        loop {
+            let (shown, seated) = {
+                let s = self.lock();
+                if s.stop {
+                    break;
+                }
+                // What changed is told soon; nobody to ask about, and nothing to list, is no work.
+                let missed = self.ring().missed;
+                let next = [
+                    if missed { keys.due.min(keys.done + every) } else { keys.due },
+                    if s.seated.is_empty() { keys.due } else { seats.due },
+                    match (&s.shown, s.changed) {
+                        (None, _) => keys.due,
+                        // One that could not be told waits its turn.
+                        (_, true) if list.wrong.is_none() => list.due.min(list.done + soon),
+                        _ => list.due,
+                    },
+                ];
+                let now = Instant::now();
+                if missed && now >= next[0] {
+                    keys.due = now;
+                }
+                if s.shown.is_some() && now >= next[2] {
+                    list.due = now;
+                }
+                let wait = next.iter().min().expect("three").saturating_duration_since(now);
+                if !wait.is_zero() {
+                    let _ = self.wake.wait_timeout(s, wait);
+                    continue;
+                }
+                (s.shown.clone(), !s.seated.is_empty())
+            };
+            let log = &self.config.log;
+            if Instant::now() >= keys.due {
+                let r = self.fetch_keys(&http);
+                keys.did(r, refresh, log);
+            }
+            if seated && Instant::now() >= seats.due {
+                let r = self.check_seated(&http);
+                seats.did(r, every, log);
+            }
+            if let Some(shown) = shown
+                && Instant::now() >= list.due
+            {
+                let r = self.announce(&http, &shown);
+                if r.is_ok() {
+                    listed = true;
+                    let mut s = self.lock();
+                    s.changed = s.shown.as_ref() != Some(&shown);
+                }
+                list.did(r, every, log);
+            }
+        }
+        if listed {
+            self.withdraw(&http);
+        }
+    }
+}
+
+/// Something the thread does now and then.
+struct Work {
+    due: Instant,
+    done: Instant,
+    what: &'static str,
+    /// Said once, not each time.
+    wrong: Option<String>,
+    misses: u32,
+}
+
+impl Default for Work {
+    fn default() -> Work {
+        let now = Instant::now();
+        Work { due: now, done: now, what: "", wrong: None, misses: 0 }
+    }
+}
+
+impl Work {
+    fn did(&mut self, r: Result<(), String>, every: Duration, log: &Log) {
+        self.done = Instant::now();
+        match r {
+            Ok(()) => {
+                if self.wrong.take().is_some() {
+                    log.line(&format!("{}: works again", self.what));
+                }
+                (self.misses, self.due) = (0, self.done + every);
+            }
+            Err(e) => {
+                if self.wrong.as_ref() != Some(&e) {
+                    log.line(&format!("{}: {e}", self.what));
+                    self.wrong = Some(e);
+                }
+                self.due = self.done + Duration::from_secs((5 << self.misses.min(4)).min(60));
+                self.misses += 1;
+            }
+        }
+    }
+}
+
+impl Server {
+    /// Err: why not, in plain words.
+    pub fn open(config: Config) -> Result<Server, String> {
+        Server::start(config, PACE)
+    }
+
+    fn start(config: Config, pace: Pace) -> Result<Server, String> {
+        let config = Config { address: config.address.trim().trim_end_matches('/').into(), ..config };
+        if !beholder_id_ok(&config.game) || !default_version_ok(&config.version) {
+            return Err(format!("{:?} is not a game's id, or {:?} not a version", config.game, config.version));
+        }
+        let at = config.address.split_once("://").filter(|(scheme, _)| matches!(*scheme, "https" | "http"));
+        // What the network makes passes out to.
+        let host_ok = |h: &str| {
+            !h.is_empty()
+                && !h.starts_with(':')
+                && h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
+        };
+        if !at.is_some_and(|(_, host)| host_ok(host)) || config.address.len() > 200 {
+            return Err(format!("{:?} is not a server's address: https://host:port", config.address));
+        }
+        let (key, lock) = own_key(&config.key_file)?;
+        config.log.line(&format!("this server's key is {}", public_key_b64(&key)));
+        let shared = Arc::new(Shared {
+            ring: Mutex::new(Keyring::new(&config.identity)),
+            config,
+            pace,
+            key,
+            state: Mutex::default(),
+            wake: Condvar::new(),
+        });
+        shared.remember_keys();
+        let its = shared.clone();
+        let run = move || {
+            // The key's file is ours until the thread is done.
+            let _lock = lock;
+            its.run();
+        };
+        let thread = std::thread::Builder::new().name("infinity-server".into()).spawn(run);
+        Ok(Server { shared, thread: Some(thread.map_err(|e| e.to_string())?) })
+    }
+
+    /// Who brings this pass. Err: [`code::REFUSED`], or [`code::WAIT`] while the network's keys are on their way.
+    pub fn check(&self, pass: &str) -> Result<Player, i32> {
+        self.read(pass, unix())
+    }
+
+    fn read(&self, pass: &str, now: u64) -> Result<Player, i32> {
+        let mut ring = self.shared.ring();
+        let first = !ring.missed;
+        let r = ring.check(pass, &self.shared.config.address, now);
+        let wake = first && ring.missed;
+        drop(ring);
+        if wake {
+            self.shared.wake.notify_all();
+        }
+        let s = self.shared.lock();
+        match r {
+            Ok(p) if s.refused.get(&p.id).is_some_and(|at| p.since <= *at) => Err(code::REFUSED),
+            Ok(p) => Ok(p),
+            // It names a key that is not among those that came just now: there is no such key.
+            Err(Bad::UnknownKey) if !s.keys.is_some_and(|at| at.elapsed() < self.shared.pace.every) => Err(code::WAIT),
+            Err(_) => Err(code::REFUSED),
+        }
+    }
+
+    /// The player who brought this pass plays here now.
+    pub fn entered(&self, pass: &str) -> i32 {
+        // It was good a moment ago, when it was checked: it may be out of date by now.
+        let player = match self.shared.ring().signed(pass, &self.shared.config.address) {
+            Ok(p) => p,
+            Err(_) => return code::REFUSED,
+        };
+        self.shared.lock().seated.insert(player.id.clone(), Seated { player, pass: pass.into(), asked: None });
+        self.shared.wake.notify_all();
+        code::OK
+    }
+
+    pub fn left(&self, id: &str) -> i32 {
+        match self.shared.lock().seated.remove(id) {
+            Some(_) => code::OK,
+            None => code::GONE,
+        }
+    }
+
+    /// The next player who may no longer play.
+    pub fn gone(&self) -> Option<Player> {
+        self.shared.lock().gone.pop_front()
+    }
+
+    pub fn announce(&self, name: &str, region: &str, players: u32, max: u32) -> i32 {
+        let name = clean(name, 48);
+        if name.is_empty() || !region_ok(region) || max == 0 || !valid_endpoint(&self.shared.config.address) {
+            return code::ARGUMENT;
+        }
+        let shown = Some(Shown { name, region: region.into(), players, max });
+        let mut s = self.shared.lock();
+        if s.shown != shown {
+            (s.shown, s.changed) = (shown, true);
+            drop(s);
+            self.shared.wake.notify_all();
+        }
+        code::OK
+    }
+}
+
+/// What Beholder takes as a game's id.
+fn beholder_id_ok(id: &str) -> bool {
+    (1..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shared.lock().stop = true;
+        self.shared.wake.notify_all();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

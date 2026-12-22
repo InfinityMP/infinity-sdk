@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A game's own server and its players, with the network's real services on this computer.
+
+use infinity::code;
+use infinity::listing::Kind;
+use infinity::rooms::Event;
+use infinity::run::{Infinity, Sign, Told};
+use infinity::server::{Config, Server};
+use infinity::token::Got;
+use infinity_dev::{Lists, Network, Ports};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const GAME: &str = "servergame";
+/// Never connected to: the list takes no address on this computer.
+const AT: &str = "https://play.example.net:7000";
+
+/// One network for all the tests: each has players of its own.
+fn network() -> &'static Network {
+    static ONE: OnceLock<(tokio::runtime::Runtime, Network)> = OnceLock::new();
+    let start = || {
+        let run = tokio::runtime::Runtime::new().unwrap();
+        let players = ["Ann", "Bob", "Cid"].map(String::from);
+        let folder = folder("network");
+        let network = run.block_on(Network::start(GAME, Lists::Servers, &players, &folder, Ports::default())).unwrap();
+        (run, network)
+    };
+    &ONE.get_or_init(start).1
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("server").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+type Lines = Arc<Mutex<Vec<String>>>;
+
+fn server(name: &str, address: &str) -> (Server, Lines) {
+    let lines = Lines::default();
+    let to = lines.clone();
+    let config = Config {
+        game: GAME.into(),
+        version: "1.0.0".into(),
+        address: address.into(),
+        key_file: folder(name).join("server.key"),
+        identity: network().identity.clone(),
+        beholder: network().beholder.clone(),
+        log: infinity::Log::new(move |l| to.lock().unwrap().push(l.into())),
+    };
+    (Server::open(config).unwrap(), lines)
+}
+
+fn until<T>(what: &str, get: impl FnMut() -> Option<T>) -> T {
+    until_in(20, what, get)
+}
+
+fn until_in<T>(seconds: u64, what: &str, mut get: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(t) = get() {
+            return t;
+        }
+        assert!(start.elapsed() < Duration::from_secs(seconds), "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn player(name: &str) -> Infinity {
+    let inf = Infinity::open(network().settings(GAME, name, &folder(name))).unwrap();
+    until("the sign-in", || (inf.me().sign == Sign::In && inf.me().online).then_some(()));
+    inf
+}
+
+fn pass(inf: &Infinity, address: &str) -> String {
+    until("the pass", || match inf.with(|r, now| r.server_pass(address, now)) {
+        Got::Pass(p) => Some(p),
+        Got::Wait => None,
+        Got::Failed(e, why) => panic!("{e}: {why}"),
+    })
+}
+
+#[test]
+fn a_player_comes_in_until_they_are_banned() {
+    let ((s, log), ann) = (server("ban", AT), player("Ann"));
+    let p = pass(&ann, AT);
+    let who = until("the keys", || match s.check(&p) {
+        Err(code::WAIT) => None,
+        r => Some(r.unwrap()),
+    });
+    assert_eq!((who.name.as_str(), &who.id), ("Ann", &ann.me().id));
+    let (elsewhere, _) = server("elsewhere", "https://other.example.net");
+    let r = until("its keys", || Some(elsewhere.check(&p)).filter(|r| *r != Err(code::WAIT)));
+    assert_eq!(r, Err(code::REFUSED), "another server cannot use it");
+
+    assert!(network().ban("Ann", true) && !network().ban("Nobody", true));
+    assert!(s.check(&p).is_ok(), "the server cannot know yet");
+    assert_eq!(s.entered(&p), code::OK);
+    let gone = until("the network's word", || s.gone());
+    assert_eq!((gone.name.as_str(), &gone.id), ("Ann", &who.id));
+    assert_eq!(s.check(&p), Err(code::REFUSED));
+    let log = log.lock().unwrap().join("\n");
+    assert!(log.contains("Ann may no longer play: BANNED") && !log.contains("nplnid1"), "{log}");
+}
+
+#[test]
+fn a_server_is_found_in_the_list_while_it_is_open() {
+    let ((s, _), bob) = (server("list", AT), player("Bob"));
+    let look = |inf: &Infinity| {
+        inf.with(|r, now| r.browse(now));
+        until("the list", || {
+            let told = inf.poll()?;
+            assert!(!matches!(told, Told::Room(Event::Listings { error, .. }) if error != 0), "{told:?}");
+            matches!(told, Told::Room(Event::Listings { .. }))
+                .then(|| inf.with(|r, _| r.listings().into_iter().cloned().collect::<Vec<_>>()))
+        })
+    };
+    assert_eq!(s.announce("Bob's place", "eu-west", 3, 16), code::OK);
+    // The list is fetched at most every ten seconds, and the server may not have been in it the first time.
+    let l = until_in(30, "the server in the list", || look(&bob).into_iter().next());
+    let Kind::Server { address, official } = &l.kind else { panic!("{l:?}") };
+    assert_eq!((address.as_str(), official), (AT, &false));
+    assert_eq!((l.name.as_str(), l.region.as_str(), l.players, l.max), ("Bob's place", "eu-west", 3, 16));
+    drop(s);
+    until_in(30, "an empty list", || look(&bob).is_empty().then_some(()));
+}

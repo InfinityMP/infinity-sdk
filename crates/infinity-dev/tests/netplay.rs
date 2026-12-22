@@ -3,7 +3,7 @@
 //! local network, and never learns what carries it. It reaches the plugin as a C game does, through the table alone.
 
 use infinity::run::Settings;
-use infinity_dev::{Network, Ports};
+use infinity_dev::{Lists, Network, Ports};
 use infinity_netplay::abi::*;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
@@ -22,7 +22,7 @@ fn network(player: usize) -> &'static Network {
         let run = tokio::runtime::Runtime::new().unwrap();
         let players: Vec<String> = (0..12).map(|n| format!("Gamer-{n}")).collect();
         let folder = folder(&format!("netplay-{which}"));
-        let network = run.block_on(Network::start(GAME, &players, &folder, Ports::default())).unwrap();
+        let network = run.block_on(Network::start(GAME, Lists::Rooms, &players, &folder, Ports::default())).unwrap();
         (run, network)
     };
     &TWO[which].get_or_init(start).1

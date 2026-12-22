@@ -914,6 +914,7 @@ dependencies = [
  "beholder",
  "beholder-core",
  "beholder-relay",
+ "cc",
  "ed25519-dalek",
  "getrandom 0.3.4",
  "identity",

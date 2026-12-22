@@ -6,7 +6,7 @@ use infinity::code;
 use infinity::rooms::{Came, Event, Info, Stage};
 use infinity::run::{Infinity, Settings, Sign, Told};
 use infinity::token::Got;
-use infinity_dev::{Network, Ports};
+use infinity_dev::{Lists, Network, Ports};
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,7 +21,7 @@ fn network() -> &'static Network {
         let run = tokio::runtime::Runtime::new().unwrap();
         let folder = folder("network");
         let players: Vec<String> = (0..12).map(|n| format!("Player-{n}")).collect();
-        let network = run.block_on(Network::start(GAME, &players, &folder, Ports::default())).unwrap();
+        let network = run.block_on(Network::start(GAME, Lists::Rooms, &players, &folder, Ports::default())).unwrap();
         (run, network)
     };
     &ONE.get_or_init(start).1

@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::session::tests::{Seen, serve};
+use crate::token::tests::{ISS, sign as pass_of};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+const AT: &str = "https://play.example.net:7000";
+const FAST: Pace =
+    Pace { every: Duration::from_millis(60), soon: Duration::from_millis(20), keys: Duration::from_secs(3600) };
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-server-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Folder(dir)
+    }
+
+    fn config(&self, services: &str) -> Config {
+        Config {
+            game: "examplegame".into(),
+            version: "1.0.0".into(),
+            address: format!("{AT}/"),
+            key_file: self.0.join("server.key"),
+            identity: services.into(),
+            beholder: services.into(),
+            log: Log::default(),
+        }
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn network_key() -> SigningKey {
+    SigningKey::from_bytes(&[3; 32])
+}
+
+fn keys(kid: &str) -> Value {
+    json!({"keys": [{"kid": kid, "publicKey": URL.encode(network_key().verifying_key().to_bytes())}]})
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The passes of the tests are made by a network at [`ISS`], which is not where the made-up service listens.
+fn server(config: Config) -> Server {
+    let s = Server::start(config, FAST).unwrap();
+    let mut ring = Keyring::new(ISS);
+    until("the keys", || !s.shared.ring().is_empty());
+    assert!(ring.fill(&keys("k1")));
+    *s.shared.ring() = ring;
+    s
+}
+
+fn ask(s: &Seen) -> Value {
+    serde_json::from_slice(&s.body).unwrap_or_default()
+}
+
+#[test]
+fn the_key_is_made_once_and_never_shared_or_lost() {
+    let f = Folder::new("key");
+    let path = f.0.join("server.key");
+    let (key, lock) = own_key(&path).unwrap();
+    let copy = std::fs::read(&path).expect("a copy can be made while the server runs");
+    assert!(own_key(&path).unwrap_err().contains("another server is running with this key"));
+    drop(lock);
+    assert_eq!(own_key(&path).unwrap().0.to_bytes(), key.to_bytes());
+    std::fs::write(&path, "not a key").unwrap();
+    assert!(own_key(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"not a key", "what is there is never written over");
+    std::fs::write(&path, copy).unwrap();
+    assert_eq!(own_key(&path).unwrap().0.to_bytes(), key.to_bytes());
+}
+
+#[test]
+fn what_cannot_work_is_said_at_once() {
+    let f = Folder::new("config");
+    let bad = |change: &dyn Fn(&mut Config)| {
+        let mut c = f.config("http://127.0.0.1:9");
+        change(&mut c);
+        Server::open(c).err().unwrap()
+    };
+    assert!(bad(&|c| c.game = "Example Game".into()).contains("not a game's id"));
+    assert!(bad(&|c| c.version = "one two".into()).contains("not a version"));
+    for address in ["", "play.example.net", "https://", "https://a/b", "https://a b", "ftp://a", "https://me@a"] {
+        assert!(bad(&|c| c.address = address.into()).contains("not a server's address"), "{address}");
+    }
+}
+
+#[test]
+fn a_pass_is_checked_here_and_for_this_server_alone() {
+    let f = Folder::new("check");
+    let (url, _) = serve(Arc::new(|_| (200, keys("k1"), "")));
+    let s = server(f.config(&url));
+    let now = 5000;
+    let ann = s.read(&pass_of(&network_key(), "Ann", AT, now), now + 10).unwrap();
+    assert_eq!((ann.name.as_str(), ann.id.as_str(), ann.until), ("Ann", "uid-Ann", now + 600));
+    let other = pass_of(&network_key(), "Ann", "https://other.example.net", now);
+    assert_eq!(s.read(&other, now), Err(code::REFUSED));
+    assert_eq!(s.entered(&other), code::REFUSED);
+    let theirs = pass_of(&SigningKey::from_bytes(&[4; 32]), "Ann", AT, now);
+    assert_eq!(s.read(&theirs, now), Err(code::REFUSED));
+    assert_eq!(s.read(&pass_of(&network_key(), "Ann", AT, now), now + 700), Err(code::REFUSED), "out of date");
+    assert_eq!(s.read("nonsense", now), Err(code::REFUSED));
+}
+
+#[test]
+fn a_new_key_of_the_network_is_fetched_and_a_made_up_one_refused() {
+    let f = Folder::new("newkey");
+    let changed = Arc::new(AtomicBool::new(false));
+    let its = changed.clone();
+    let (url, seen) = serve(Arc::new(move |_| (200, keys(if its.load(SeqCst) { "k1" } else { "k0" }), "")));
+    let s = Server::start(f.config(&url), FAST).unwrap();
+    until("the keys", || !s.shared.ring().is_empty());
+    // Who made the pass is not the question here: which key it names is.
+    let pass = pass_of(&network_key(), "Ann", AT, 5000);
+    let r = s.read(&pass, 5000);
+    assert_eq!(r, Err(code::REFUSED), "the keys came just now, and it is not among them");
+    until("a question for it", || seen.lock().unwrap().len() >= 2);
+    changed.store(true, SeqCst);
+    until("the new key", || {
+        let _ = s.read(&pass, 5000);
+        s.shared.ring().signed(&pass, AT) != Err(Bad::UnknownKey)
+    });
+    let asked = seen.lock().unwrap().len();
+    std::thread::sleep(FAST.every * 3);
+    assert_eq!(seen.lock().unwrap().len(), asked, "nothing is missing any more");
+}
+
+#[test]
+fn players_get_in_while_the_network_is_down() {
+    let f = Folder::new("down");
+    let up = Arc::new(AtomicBool::new(true));
+    let its = up.clone();
+    let answer = move |_: &Seen| if its.load(SeqCst) { (200, keys("k1"), "") } else { (503, json!({}), "") };
+    let (url, _) = serve(Arc::new(answer));
+    let pass = pass_of(&network_key(), "Ann", AT, 5000);
+    let fresh = Server::start(f.config("http://127.0.0.1:9"), FAST).unwrap();
+    assert_eq!(fresh.read(&pass, 5000), Err(code::WAIT), "no keys yet: ask again");
+    drop(fresh);
+    drop(server(f.config(&url)));
+    up.store(false, SeqCst);
+    let s = Server::start(f.config(&url), FAST).unwrap();
+    assert!(!s.shared.ring().is_empty(), "the keys of last time, before anybody answered");
+    drop(s);
+    // Another network's keys are not this one's.
+    let s = Server::start(f.config("http://127.0.0.1:9"), FAST).unwrap();
+    assert!(s.shared.ring().is_empty());
+}
+
+#[test]
+fn one_who_may_no_longer_play_is_told_and_does_not_come_back() {
+    let f = Folder::new("gone");
+    let banned = Arc::new(AtomicBool::new(false));
+    let its = banned.clone();
+    let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
+        "GET /identity/v1/keys" => (200, keys("k1"), ""),
+        _ if its.load(SeqCst) => {
+            let tokens = ask(s)["tokens"].as_array().cloned().unwrap_or_default();
+            let bob = tokens.iter().position(|t| t.as_str().is_some_and(|t| t.contains(&bobs_middle())));
+            let gone: Vec<Value> =
+                bob.into_iter().map(|n| json!({"index": n, "name": "Bob", "reason": "BANNED"})).collect();
+            (200, json!({"gone": gone, "unread": []}), "")
+        }
+        _ => (503, json!({"error": {"code": "DOWN"}}), ""),
+    }));
+    fn bobs_middle() -> String {
+        pass_of(&network_key(), "Bob", AT, 5000).split('.').nth(1).unwrap().into()
+    }
+    let s = server(f.config(&url));
+    let of = |name: &str, at| pass_of(&network_key(), name, AT, at);
+    for name in ["Ann", "Bob"] {
+        assert_eq!(s.entered(&of(name, 5000)), code::OK);
+    }
+    let questions = || seen.lock().unwrap().iter().filter(|x| x.line.ends_with("/seats/check")).count();
+    until("a question", || questions() >= 1);
+    assert_eq!(s.gone(), None, "nobody leaves because the network does not answer");
+    banned.store(true, SeqCst);
+    until("Bob is gone", || !s.shared.lock().gone.is_empty());
+    assert_eq!(s.gone().map(|p| (p.name, p.id)), Some(("Bob".into(), "uid-Bob".into())));
+    assert_eq!(s.gone(), None, "told once");
+    assert_eq!(s.read(&of("Bob", 5000), 5000), Err(code::REFUSED), "not with a pass from before");
+    let later = unix() + 5;
+    assert!(s.read(&of("Bob", later), later).is_ok(), "one the network gave after that is good");
+    assert!(s.read(&of("Ann", 5000), 5000).is_ok());
+    assert_eq!((s.left("uid-Ann"), s.left("uid-Ann")), (code::OK, code::GONE));
+    std::thread::sleep(FAST.every);
+    let asked = questions();
+    std::thread::sleep(FAST.every * 3);
+    assert_eq!(questions(), asked, "nobody is here");
+}
+
+#[test]
+fn a_full_server_asks_about_everybody() {
+    let f = Folder::new("full");
+    let (url, seen) = serve(Arc::new(|s| match s.line.as_str() {
+        "GET /identity/v1/keys" => (200, keys("k1"), ""),
+        _ => (200, json!({"gone": [], "unread": []}), ""),
+    }));
+    let s = server(f.config(&url));
+    let players = PASSES * QUESTIONS + 5;
+    let mut state = s.shared.lock();
+    for n in 0..players {
+        let player = Player { name: "x".into(), id: format!("{n}"), since: 0, until: 0 };
+        state.seated.insert(format!("{n}"), Seated { player, pass: format!("pass-{n}"), asked: None });
+    }
+    drop(state);
+    s.shared.wake.notify_all();
+    let asked = || {
+        let all: Vec<Vec<String>> = (seen.lock().unwrap().iter().filter(|x| x.line.ends_with("/seats/check")))
+            .map(|x| ask(x)["tokens"].as_array().unwrap().iter().map(|t| t.to_string()).collect())
+            .collect();
+        assert!(all.iter().all(|q| q.len() <= PASSES));
+        all.into_iter().flatten().collect::<std::collections::HashSet<_>>().len()
+    };
+    until("everybody", || asked() == players);
+}
+
+#[test]
+fn the_server_is_listed_while_it_is_open() {
+    let f = Folder::new("list");
+    let (url, seen) = serve(Arc::new(|s| match s.line.as_str() {
+        "GET /identity/v1/keys" => (200, keys("k1"), ""),
+        _ => (200, json!({}), ""),
+    }));
+    let s = server(f.config(&url));
+    assert_eq!(s.announce("", "", 0, 8), code::ARGUMENT);
+    assert_eq!(s.announce("Test", "eu west", 0, 8), code::ARGUMENT);
+    let told = |what: &str| -> Vec<Seen> {
+        let line = format!("POST /v2/examplegame/{what}");
+        seen.lock().unwrap().iter().filter(|x| x.line == line).cloned().collect()
+    };
+    assert_eq!(s.announce(" Example\nserver ", "eu-west", 3, 64), code::OK);
+    until("the listing", || told("announce").len() >= 3);
+    let last = told("announce").pop().unwrap();
+    let a: Announce = serde_json::from_slice(&last.body).unwrap();
+    assert_eq!((a.name.as_str(), a.region.as_str(), a.players, a.capacity), ("Exampleserver", "eu-west", 3, 64));
+    assert_eq!((a.endpoint.as_deref(), a.identity), (Some(AT), None), "this computer's network has no public address");
+    let signed = |x: &Seen, what: &str, key: &str| {
+        let head = x.head.lines().find(|h| h.to_ascii_lowercase().starts_with("beholder-signature:"));
+        let signature = head.unwrap().split_once(':').unwrap().1.trim();
+        assert_eq!(beholder_proto::verify(key, signature, what, "examplegame", "", &x.body), Ok(()));
+    };
+    signed(&last, "announce", &a.public_key);
+    assert_eq!(s.announce("Example server", "eu-west", 70, 64), code::OK);
+    let players = |x: &Seen| ask(x)["players"].as_u64();
+    until("the change", || told("announce").iter().any(|x| players(x) == Some(64)));
+    assert!(told("withdraw").is_empty());
+    drop(s);
+    let bye = told("withdraw");
+    assert_eq!(bye.len(), 1);
+    signed(&bye[0], "withdraw", &a.public_key);
+}

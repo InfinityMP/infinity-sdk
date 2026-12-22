@@ -1,10 +1,10 @@
 /* What a game adds to accept a network from a plugin, with netplay.h alone: it looks for one, and passes its datagrams
  * by it. Without a plugin nothing changes. The game_* functions are what the game already has: here, those of game.c. */
-#include "netplay.h"
-
 #ifdef _WIN32
 #define _CRT_SECURE_NO_WARNINGS /* getenv */
 #endif
+#include "netplay.h"
+
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>

@@ -7,8 +7,8 @@ servers, and leaderboards. It knows nothing about any game, so it fits all of th
 
 | | |
 | --- | --- |
-| **Works** | Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Passes for servers. Games with their own socket. The `netplay.h` plugin, for all of that |
-| **Not yet** | Signing in from the game (the Infinity Launcher does it), friends, invitations, leaderboards, a server's own accounts, `infinity_server.h` |
+| **Works** | Rooms: host, list, join by code, talk, kick, leave, directly or through the relay. Servers: who a player is, the list, and word of players who may no longer play. Games with their own socket. The `netplay.h` plugin, for all of that |
+| **Not yet** | Signing in from the game (the Infinity Launcher does it), friends, invitations, leaderboards, a server's own accounts |
 
 A function that isn't written yet isn't in the library, so your linker tells you. It runs on Windows and Linux, the Steam
 Deck included.
@@ -19,7 +19,7 @@ Deck included.
 | --- | --- | --- |
 | A game that can load a plugin, and you'd rather not tie it to any network | [`netplay.h`](include/netplay.h) | A few calls around your sockets ([a small game](examples/game.c), and [what it adds](examples/game_netplay.c)). [One Infinity plugin](crates/infinity-netplay) serves every such game |
 | Your own game or mod | [`infinity.h`](include/infinity.h) | The screens you want. A whole online program is [one short file](examples/room.c) |
-| A game with its own server | [`infinity_server.h`](include/infinity_server.h), or [plain HTTPS](docs/protocol.md) from any language | One check when a player connects ([example](examples/server.c)) |
+| A game with its own server | [`infinity_server.h`](include/infinity_server.h), or [plain HTTPS](docs/protocol.md) from any language | One check when a player connects ([a whole server](examples/server.c), and [its game](examples/client.c)) |
 
 `netplay.h` never mentions Infinity. A game that adopts it can work with any network, and with no plugin it plays as it
 always did.
@@ -56,6 +56,20 @@ infinity-dev play Ann ./room host          # in another: it shows a code
 infinity-dev play Bob ./room join <code>   # and in a third
 ```
 
+A game with its own server, and two players on it:
+
+```sh
+cc -Iinclude examples/server.c -Ltarget/debug -linfinity -o server    # on Windows, with ws2_32.lib
+cc -Iinclude examples/client.c -Ltarget/debug -linfinity -o client
+
+infinity-dev servers examplegame           # instead of `network`: a game lists servers, or its players' rooms
+infinity-dev play Ann ./server 7000        # an account does nothing for a server: this only tells it where the network is
+infinity-dev play Ann ./client http://127.0.0.1:7000
+infinity-dev play Bob ./client http://127.0.0.1:7000
+```
+
+Type `ban Bob` in the network's window, and the server puts Bob out.
+
 And a game that only knows `netplay.h`, with the plugin and without it:
 
 ```sh
@@ -70,7 +84,8 @@ infinity-dev play Bob ./game join target/debug/libinfinity_netplay.so
 A launcher sets two variables for the games it starts: `NETPLAY_PROVIDER` names the plugin, and `INFINITY_PLAY`, when the
 player chose one there, the room's code or the server's address to go straight to.
 
-`cargo test --workspace` checks the library, and has real players and games meet on that network.
+`cargo test --workspace` checks the library, has real players, servers and games meet on that network, and compiles
+and runs these examples.
 
 ## Licence
 

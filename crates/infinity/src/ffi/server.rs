@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MIT
+//! The C functions of `include/infinity_server.h`. What they promise is written there.
+
+use super::*;
+use crate::server::{Config, Server};
+use crate::token::Player;
+
+const OWN_ACCOUNTS: u32 = 1;
+
+#[repr(C)]
+pub struct InfinityServerConfig {
+    size: u32,
+    flags: u32,
+    game: *const c_char,
+    version: *const c_char,
+    address: *const c_char,
+    key_file: *const c_char,
+    identity: *const c_char,
+    beholder: *const c_char,
+    log: Option<LogFn>,
+    user: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityPlayer {
+    size: u32,
+    name: [u8; 32],
+    id: [u8; 64],
+    until: i64,
+    own: u32,
+    zero: u32,
+}
+// SAFETY: numbers and arrays of numbers, the size first.
+unsafe impl Given for InfinityPlayer {}
+
+fn player(p: &Player) -> InfinityPlayer {
+    InfinityPlayer { name: text(&p.name), id: text(&p.id), until: p.until as i64, ..InfinityPlayer::empty() }
+}
+
+/// As [`super::with`], for a server.
+unsafe fn with<R>(server: *const Server, wrong: R, what: impl FnOnce(&Server) -> R) -> R {
+    if server.is_null() {
+        return wrong;
+    }
+    // SAFETY: from infinity_server_open, and not closed yet.
+    let server = unsafe { &*server };
+    catch_unwind(AssertUnwindSafe(|| what(server))).unwrap_or(wrong)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfig, out: *mut *mut Server) -> c_int {
+    if out.is_null() {
+        return code::ARGUMENT;
+    }
+    // SAFETY: a place for a pointer; the config is checked by its size, and its texts by `read`.
+    unsafe {
+        out.write(std::ptr::null_mut());
+        if size_of_theirs(config).is_none() {
+            return code::ARGUMENT;
+        }
+        let c = &*config;
+        let (Some(game), Some(version), Some(address), Some(key_file)) =
+            (read(c.game), read(c.version), read(c.address), read(c.key_file))
+        else {
+            return code::ARGUMENT;
+        };
+        let log = log_of(c.log, c.user);
+        if c.flags & OWN_ACCOUNTS != 0 {
+            log.line("this version of the SDK keeps no accounts of a server's own yet");
+            return code::ARGUMENT;
+        }
+        let service = |given, usual: &str, var| {
+            let given = read(given).filter(|g| !g.is_empty()).map(String::from);
+            given.or_else(|| std::env::var(var).ok().filter(|v| !v.is_empty())).unwrap_or_else(|| usual.into())
+        };
+        let config = Config {
+            game: game.into(),
+            version: version.into(),
+            address: address.into(),
+            key_file: key_file.into(),
+            identity: service(c.identity, crate::IDENTITY, "INFINITY_IDENTITY"),
+            beholder: service(c.beholder, crate::BEHOLDER, "INFINITY_BEHOLDER"),
+            log: log.clone(),
+        };
+        match catch_unwind(AssertUnwindSafe(|| Server::open(config))) {
+            Ok(Ok(server)) => out.write(Box::into_raw(Box::new(server))),
+            Ok(Err(why)) => {
+                log.line(&why);
+                return code::ARGUMENT;
+            }
+            Err(_) => return code::ARGUMENT,
+        }
+    }
+    code::OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_server_close(server: *mut Server) {
+    if !server.is_null() {
+        // SAFETY: from infinity_server_open, and closed once.
+        let server = unsafe { Box::from_raw(server) };
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(server)));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_check(server: *const Server, pass: *const c_char, out: *mut InfinityPlayer) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(pass) = read(pass) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| match s.check(pass) {
+            Ok(p) => give_one(out, || player(&p)),
+            Err(e) => e,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_entered(server: *const Server, pass: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(pass) = read(pass) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| s.entered(pass))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_left(server: *const Server, id: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(id) = read(id) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| s.left(id))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_gone(server: *const Server, out: *mut InfinityPlayer) -> c_int {
+    // SAFETY: passed on. Nobody is taken from the list for a struct that cannot hold them.
+    unsafe {
+        let Some(size) = size_of_theirs(out) else { return 0 };
+        let Some(p) = with(server, None, Server::gone) else { return 0 };
+        give(out.cast(), player(&p), size);
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_announce(
+    server: *const Server,
+    name: *const c_char,
+    region: *const c_char,
+    players: u32,
+    max_players: u32,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let (name, region) = (read(name).unwrap_or_default(), read(region).unwrap_or_default());
+        with(server, code::ARGUMENT, |s| s.announce(name, region, players, max_players))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_header_says_the_same() {
+        let c = same! {
+            "infinity_server.h"
+            InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, log, user }
+            InfinityPlayer { size, name, id, until, own, zero }
+        };
+        crate::ffi::tests::compiles("server", &(c + "_Static_assert(INFINITY_OWN_ACCOUNTS == 1, \"own accounts\");\n"));
+    }
+
+    #[test]
+    fn nothing_given_is_no_crash() {
+        let none = std::ptr::null_mut::<Server>();
+        // SAFETY: every function checks for these.
+        unsafe {
+            let mut out = none;
+            assert_eq!(infinity_server_open(std::ptr::null(), &mut out), code::ARGUMENT);
+            infinity_server_close(none);
+            assert_eq!(infinity_check(none, c"x".as_ptr(), std::ptr::null_mut()), code::ARGUMENT);
+            assert_eq!(infinity_entered(none, std::ptr::null()), code::ARGUMENT);
+            assert_eq!(infinity_gone(none, std::ptr::null_mut()), 0);
+            assert_eq!(infinity_announce(none, c"x".as_ptr(), std::ptr::null(), 0, 1), code::ARGUMENT);
+        }
+    }
+}

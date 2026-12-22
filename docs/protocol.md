@@ -17,7 +17,8 @@ Let the player in only when all of this holds:
 
 1. There are exactly three parts, the first is `nplnid1`, and `v` is 1.
 2. `kid` is a key you know from `GET IDENTITY/identity/v1/keys`: `{"issuer","keys":[{"kid","publicKey"}]}`, the keys in
-   base64url. Fetch it at start, and again when a pass names a key you don't know, at most every 30 seconds.
+   base64url. Fetch it at start, and again when a pass names a key you don't know, at most every 30 seconds. Keep the
+   last answer in a file, and players get in even when you start while the network is down.
 3. The signature is that key's Ed25519 signature of the text `nplnid1.<payload>`.
 4. `iss` is the network's address, and `aud` is **your server's own public address, exactly**.
 5. The time is between `iat` and `exp`, with 60 seconds of slack for clocks.
@@ -30,10 +31,11 @@ Never skip the `aud` check. Without it, any other server a player visits could u
 
 A pass is checked once, and people stay for hours. Every 30 seconds, send the passes your seated players brought:
 
-`POST IDENTITY/identity/v1/seats/check` `{"aud":"<your address>","tokens":["…"]}`, at most 32 passes a call.
+`POST IDENTITY/identity/v1/seats/check` `{"aud":"<your address>","tokens":["…"]}`, at most 32 passes a call and 30 calls
+a minute. With more players than that, ask about those first who have waited longest.
 
-The answer is `{"gone":[{"index","name","reason"}],"unread":[index]}`. Ask those in `gone` to leave. When the call fails,
-nobody leaves. Passes that ran out still work here.
+The answer is `{"gone":[{"index","name","reason"}],"unread":[index]}`. Put out those in `gone`, and refuse their
+passes from before that moment. When the call fails, nobody leaves. Passes that ran out still work here.
 
 ## 3. Appear in the server list
 

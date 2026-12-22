@@ -67,7 +67,7 @@ impl World {
         };
         for (n, name) in names.iter().enumerate() {
             let now = w.now(n);
-            let who = Player { name: (*name).into(), id: format!("uid-{name}"), until: 0 };
+            let who = Player { name: (*name).into(), id: format!("uid-{name}"), since: 0, until: 0 };
             w.players[n].rooms.signed_in(Some(who), now);
         }
         w

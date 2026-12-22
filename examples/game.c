@@ -111,6 +111,7 @@ void game_log(const char *line) {
 
 int main(int argc, char **argv) {
     int hosting = argc > 1 && strcmp(argv[1], "host") == 0;
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) return puts("game host|join [plugin | address port]"), 2;
     uint16_t port = open_socket();
     if (argc == 4) {
@@ -121,7 +122,6 @@ int main(int argc, char **argv) {
         puts("no plugin: the local network only");
     }
     printf("%s, port %u\n", hosting ? "hosting" : "joining", port);
-    fflush(stdout);
     for (int frame = 0; frame < 6000 && !over; frame++, pause_ms(10)) {
         uint8_t data[1024];
         NetplayAddress from;
@@ -145,7 +145,6 @@ int main(int argc, char **argv) {
             } else if (strcmp((char *)data, "thanks, bye") == 0) {
                 over = 1;
             }
-            fflush(stdout);
         }
     }
     for (int n = 0; n < 20; n++, pause_ms(10)) netplay_tick();
