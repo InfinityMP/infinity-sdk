@@ -114,7 +114,7 @@ fn games_with_their_own_socket_keep_their_network_code() {
     run(&ann, &bob, "joined", &|| room(&bob).stage == Stage::Joined && room(&ann).peers == 1);
     // To them it is a game on an ordinary network: an address to send to, and one an answer goes back to.
     let host = bob.p.inf.address_of(1);
-    assert_eq!(host.ip().octets()[..2], [100, 64]);
+    assert_eq!(host.ip().octets()[0], 240);
     assert!(bob.p.inf.outbound(b"connect", host), "it is not for the real network");
     assert!(!bob.p.inf.outbound(b"x", "192.0.2.1:9".parse().unwrap()), "that one is the game's to send");
     let get = |a: &Old, b: &Old| {
@@ -133,8 +133,14 @@ fn games_with_their_own_socket_keep_their_network_code() {
     assert_eq!(get(&bob, &ann), (b"welcome".to_vec(), host));
     // Somebody on the local network, without Infinity: the game hears them as ever.
     let lan = UdpSocket::bind("127.0.0.1:0").unwrap();
-    lan.send_to(b"getinfo", ("127.0.0.1", ann.socket.local_addr().unwrap().port())).unwrap();
+    let port = ann.socket.local_addr().unwrap().port();
+    assert_eq!(ann.p.inf.inbound(b"it is me, Bob", from), Came::Taken, "nobody has such an address");
+    lan.send_to(b"getinfo", ("127.0.0.1", port)).unwrap();
     assert_eq!(get(&ann, &bob).0, b"getinfo");
+    // The room stays with its socket. The next one may have another, at once.
+    assert_eq!((ann.p.inf.use_socket(port), ann.p.inf.use_socket(port ^ 1)), (code::OK, code::ARGUMENT));
+    ann.p.inf.with(|r, now| r.leave(now));
+    assert_eq!(ann.p.inf.use_socket(port ^ 1), code::OK);
 }
 
 #[test]

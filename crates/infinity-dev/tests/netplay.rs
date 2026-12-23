@@ -351,7 +351,7 @@ fn a_game_finds_a_room_and_plays_in_it() {
     assert_eq!(bob.admit(room.host), Some((ann_is.0, ann_is.1, true)));
     // Somebody on the local network, whom nobody vouches for, and an address of nobody's.
     assert_eq!(ann.admit(NetplayAddress { ip: [192, 168, 1, 7], ..from }), Some((String::new(), String::new(), false)));
-    assert_eq!(ann.admit(NetplayAddress { ip: [100, 64, 0, 99], ..from }), None);
+    assert_eq!(ann.admit(NetplayAddress { ip: [240, 0, 0, 99], ..from }), None);
     // The host closes the room: the game hears it at once.
     ann.close();
     bob.until("the room is gone", |g| {

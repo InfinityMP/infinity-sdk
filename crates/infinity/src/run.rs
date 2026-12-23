@@ -12,7 +12,7 @@ use crate::account::{Secret, name_ok};
 use crate::http::{Http, Method, QUICK};
 use crate::line::random;
 use crate::own::{self, Mine};
-use crate::rooms::{Came, Event, Now, Rooms, stand_in, stands_for};
+use crate::rooms::{Came, Event, Now, Rooms, Stage, stand_in, stands_for};
 use crate::scores::{self, Ask, Line, Report, Scores, Which};
 use crate::session::{Session, Trouble};
 use crate::signin::{SignIn, Step};
@@ -584,10 +584,14 @@ impl Infinity {
         code::OK
     }
 
-    /// The game has a socket of its own, on this port: it gives us what comes, and sends what we have to send.
+    /// The game has a socket of its own, on this port: it gives us what comes, and sends what we have to send. It may
+    /// have another one for its next room.
     pub fn use_socket(&self, port: u16) -> i32 {
         let mut c = self.shared.lock();
-        if port == 0 || c.socket.is_some() || c.rooms.busy() {
+        if c.theirs && port == c.rooms.port() {
+            return code::OK;
+        }
+        if port == 0 || c.socket.is_some() || c.rooms.room().stage != Stage::None {
             return code::ARGUMENT;
         }
         c.theirs = true;

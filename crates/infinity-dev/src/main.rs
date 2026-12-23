@@ -23,7 +23,7 @@ A whole Infinity on this computer, for testing a game with nobody else and no ac
 
   infinity-dev play <player> <program> [argument ...]
       Starts a program as one of the players. Nothing in the program changes: it is signed in to this network.
-      Set INFINITY_FORCE_RELAY=1 to try it through the relay.
+      Set INFINITY_FORCE_RELAY=1 for one who joins a room, to try it through the relay.
       As the player new, nobody is signed in: try your sign-in. A page stands in for Discord.
 
   infinity-dev pass <player> <server's address>

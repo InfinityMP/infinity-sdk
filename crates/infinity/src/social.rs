@@ -389,18 +389,21 @@ impl Social {
 
     /// What the player asked for is done.
     pub fn done(&mut self, act: &Act, answer: &Value) {
-        let (mut error, mut text) = (code::OK, "");
+        let (mut error, mut text) = (code::OK, String::new());
         let name = act.name().to_string();
         match act {
-            Act::Add(_) => text = if answer["state"] == "accepted" { "You are friends now." } else { "Asked." },
+            Act::Add(_) if answer["state"] == "accepted" => text = format!("You and {name} are friends now."),
+            Act::Add(_) => text = format!("You asked {name} to be friends."),
             Act::Remove(_) => {}
-            Act::Invite(..) if answer["sent"].as_array().is_some_and(|s| !s.is_empty()) => text = "Invited.",
-            Act::Invite(..) => (error, text) = (code::REFUSED, "Only friends can be invited."),
+            Act::Invite(..) if answer["sent"].as_array().is_some_and(|s| !s.is_empty()) => {
+                text = format!("You invited {name}.")
+            }
+            Act::Invite(..) => (error, text) = (code::REFUSED, "Only friends can be invited.".into()),
         }
         if !matches!(act, Act::Invite(..)) {
             self.listed = None;
         }
-        self.heard.push_back(Heard::Asked { name, error, text: text.into() });
+        self.heard.push_back(Heard::Asked { name, error, text });
     }
 
     pub fn list(&mut self, answer: &Value, now: Instant) {

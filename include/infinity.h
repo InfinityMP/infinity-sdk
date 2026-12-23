@@ -275,6 +275,8 @@ INFINITY_API int infinity_room(Infinity *inf, InfinityRoom *out);
 INFINITY_API int infinity_peers(Infinity *inf, InfinityPeer *out, uint32_t cap);
 /* The host only: out, and not back into this room. */
 INFINITY_API int infinity_kick(Infinity *inf, uint32_t peer);
+/* The host only: the one with this account (InfinityPeer.id) may come back after all; NULL: all of them. */
+INFINITY_API int infinity_let_back(Infinity *inf, const char *id);
 
 /* Packets, the simple way: the SDK has a socket of its own. Every packet is encrypted, comes from a proven player, and
  * may be lost or arrive out of order, as with UDP. */
@@ -285,7 +287,9 @@ INFINITY_API int infinity_send(Infinity *inf, uint32_t peer, const void *data, u
 INFINITY_API int infinity_receive(Infinity *inf, uint32_t *peer, void *out, uint32_t cap);
 
 /* Packets, for a game with a UDP socket of its own (most existing games). Its players are then the made-up addresses in
- * InfinityPeer, and the game can keep its network code. Call infinity_use_socket first, before a room.
+ * InfinityPeer (240.x.x.x, which nobody has), and the game can keep its network code. Call infinity_use_socket first,
+ * before a room, and again when the next room has a socket on another port. Before you close one, send what
+ * infinity_next still gives.
  *   infinity_inbound    for each datagram received: 0 the game's as it is, 1 taken, 2 read out instead, from ip and port
  *   infinity_outbound   for each datagram sent: 1 taken care of, 0 send it yourself
  *   infinity_next       until it returns 0: a datagram for the game's socket to send, to ip and port */

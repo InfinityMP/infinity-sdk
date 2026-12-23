@@ -336,15 +336,16 @@ fn refusal(why: Refusal) -> i32 {
     }
 }
 
-/// The address that stands for a player: in 100.64.0.0/10, which no real player has.
+/// The address that stands for a player: in 240.0.0.0/8, which nobody has. The range routers share (100.64.0.0/10) would
+/// not do: Tailscale gives its computers addresses in it, and friends play over that.
 pub fn stand_in(peer: u32, port: u16) -> SocketAddrV4 {
     let [_, a, b, c] = peer.to_be_bytes();
-    SocketAddrV4::new(Ipv4Addr::new(100, 64 | (a & 0x3F), b, c), port)
+    SocketAddrV4::new(Ipv4Addr::new(240, a, b, c), port)
 }
 
 /// Whom an address stands for; None for a real address.
 pub fn stands_for(ip: [u8; 4]) -> Option<u32> {
-    (ip[0] == 100 && ip[1] & 0xC0 == 64).then(|| u32::from_be_bytes([0, ip[1] & 0x3F, ip[2], ip[3]]))
+    (ip[0] == 240).then(|| u32::from_be_bytes([0, ip[1], ip[2], ip[3]]))
 }
 
 fn find<'a>(list: &'a [Listing], want: &str) -> Option<&'a Listing> {
@@ -812,6 +813,17 @@ impl Rooms {
         code::OK
     }
 
+    /// Whom the host put out may come in again: the one with this account, or all of them with none.
+    pub fn let_back(&mut self, id: Option<&str>) -> i32 {
+        let Place::Host(h) = &mut self.place else { return code::ARGUMENT };
+        match id {
+            None => h.kicked.clear(),
+            Some(id) if h.kicked.remove(id) => {}
+            Some(_) => return code::GONE,
+        }
+        code::OK
+    }
+
     /// Ends the line to a player who left the game, and who may come back in. Only the host's game can.
     pub fn let_go(&mut self, peer: u32, now: Now) {
         self.put_out(peer, Why::Closed, "gone", now);
@@ -866,6 +878,10 @@ impl Rooms {
 
     /// A datagram that came to the socket.
     pub fn came(&mut self, data: &[u8], from: SocketAddrV4, now: Now) -> Came {
+        if stands_for(from.ip().octets()).is_some() {
+            // Somebody would like to be taken for a player of ours.
+            return Came::Taken;
+        }
         if engine::is_ours(data) {
             self.engine.on_packet(data, from, now.ms);
             self.after_engine(now);

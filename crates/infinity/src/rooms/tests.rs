@@ -384,6 +384,17 @@ fn who_was_put_out_does_not_come_back() {
     assert_eq!(w.players[2].rooms.room().me, 5 - 2, "no number comes twice");
     let now = w.now(2);
     assert_eq!(w.players[2].rooms.kick(1, now), code::ARGUMENT, "only the host");
+    assert_eq!(w.players[2].rooms.let_back(None), code::ARGUMENT, "only the host");
+    // Unless the host thinks again.
+    assert_eq!(w.players[0].rooms.let_back(Some("uid-Cid")), code::GONE, "was not put out");
+    assert_eq!(w.players[0].rooms.let_back(Some("uid-Bob")), code::OK);
+    w.joined(1, &code);
+    let now = w.now(0);
+    let bob = w.players[0].rooms.peers().iter().find(|p| p.name == "Bob").map(|p| p.peer).unwrap();
+    assert_eq!(w.players[0].rooms.kick(bob, now), code::OK);
+    assert_eq!(w.players[0].rooms.let_back(None), code::OK, "everybody");
+    w.until("told", 15_000, |w| w.stage(1) == Stage::None);
+    w.joined(1, &code);
 }
 
 #[test]
@@ -665,11 +676,11 @@ fn a_server_s_pass_comes_with_an_event() {
 
 #[test]
 fn made_up_addresses_stand_for_players() {
-    assert_eq!(stand_in(1, 27015).to_string(), "100.64.0.1:27015");
+    assert_eq!(stand_in(1, 27015).to_string(), "240.0.0.1:27015");
     for peer in [1, 2, 300, 65535] {
         assert_eq!(stands_for(stand_in(peer, 1).ip().octets()), Some(peer));
     }
-    for real in [[192, 168, 1, 1], [100, 63, 0, 1], [100, 128, 0, 1], [255; 4]] {
+    for real in [[192, 168, 1, 1], [100, 101, 102, 103], [239, 0, 0, 1], [255; 4]] {
         assert_eq!(stands_for(real), None);
     }
 }

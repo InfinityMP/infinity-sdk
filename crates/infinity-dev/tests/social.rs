@@ -24,11 +24,12 @@ fn friend(p: &Player, name: &str) -> Option<Friend> {
 
 fn befriend(a: &mut Player, b: &mut Player) {
     assert_eq!(a.inf.friend_add(&b.name), code::WAIT);
-    asked(a, &b.name.clone(), code::OK, "Asked.");
+    asked(a, &b.name.clone(), code::OK, &format!("You asked {} to be friends.", b.name));
     let name = a.name.clone();
     b.until("they ask", |p| friend(p, &name).is_some_and(|f| f.state == State::AsksYou));
     assert_eq!(b.inf.friend_add(&name.to_lowercase()), code::WAIT);
-    asked(b, &name.to_lowercase(), code::OK, "You are friends now.");
+    let name = name.to_lowercase();
+    asked(b, &name, code::OK, &format!("You and {name} are friends now."));
 }
 
 #[test]
@@ -70,7 +71,7 @@ fn an_invitation_opens_a_hidden_room() {
     dan.until("Cid plays", |p| friend(p, "Player-2").is_some_and(|f| f.state == State::Playing));
     assert_eq!(friend(&dan, "Player-2").unwrap().join(), "", "but where is nobody's business");
     assert_eq!(cid.inf.invite("Player-3"), code::WAIT);
-    asked(&mut cid, "Player-3", code::OK, "Invited.");
+    asked(&mut cid, "Player-3", code::OK, "You invited Player-3.");
     let id = "i.Player-2".to_string();
     let came = Heard::Invite { from: "Player-2".into(), id: id.clone(), text: "Cid's place".into() };
     dan.until("the invitation", |p| p.told.contains(&Told::Social(came.clone())));

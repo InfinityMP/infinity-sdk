@@ -697,6 +697,18 @@ pub unsafe extern "C" fn infinity_kick(inf: *const Infinity, peer: u32) -> c_int
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_let_back(inf: *const Infinity, id: *const c_char) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let who = read(id);
+        if who.is_none() && !id.is_null() {
+            return code::ARGUMENT;
+        }
+        with(inf, code::ARGUMENT, |i| i.with(|r, _| r.let_back(who)))
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn infinity_send(inf: *const Infinity, peer: u32, data: *const c_void, length: u32) -> c_int {
     // SAFETY: passed on.
     unsafe {
@@ -1041,6 +1053,30 @@ mod tests {
             numbers += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
         }
         compiles("game", &(c + &numbers));
+    }
+
+    /// `infinity_load.h` has every function of `infinity.h`, each at its own place.
+    #[test]
+    fn the_loader_knows_every_function() {
+        let (header, loader) =
+            (include_str!("../../../include/infinity.h"), include_str!("../../../include/infinity_load.h"));
+        let functions: Vec<&str> = header
+            .lines()
+            .filter_map(|l| l.strip_prefix("INFINITY_API ")?.split_once("infinity_")?.1.split_once('('))
+            .map(|(name, _)| name)
+            .collect();
+        assert!(functions.len() > 30, "{functions:?}");
+        for f in &functions {
+            assert!(loader.contains(&format!(" F({f})")), "F({f})");
+            assert!(loader.contains(&format!("\n#define infinity_{f} infinity_loaded.{f}\n")), "#define infinity_{f}");
+        }
+        assert_eq!(loader.matches(" F(").count(), functions.len(), "and no other");
+        let c = "#include \"infinity_load.h\"\n\
+                 void *find(void *library, const char *name);\n\
+                 int start(void *library, Infinity **out) {\n\
+                 InfinityConfig c = {sizeof c};\n\
+                 return infinity_load(library, find) && infinity_open(&c, out) == INFINITY_OK; }\n";
+        compiles("loader", c);
     }
 
     #[test]
