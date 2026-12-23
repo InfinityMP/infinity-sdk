@@ -27,7 +27,7 @@ don't know, so you may say more than what is here.
 - `id` is 1 to 32 lower-case letters, digits and dashes. It stays the same for ever; `title` may change.
 - `group` (optional) puts boards together under one heading: the tracks of a game, its modes.
 - `columns`: what the numbers of a line are. The first is its `value`, the next ones are `also`, in that order; 5 in all. `unit` is
-  `number`, which it is when it isn't there, or `ms`: a time in milliseconds, shown as `1:23.456`.
+  `number`, which it is when it isn't there, or `ms`: a time in milliseconds, shown as `1:23.456`, and from an hour on as `1:30:00`.
 - `periods`: what the board is kept for. `ever`, `month` and `week`, in the order in which you want them shown. Months and weeks (ISO
   8601, from Monday) begin at midnight UTC.
 - `"checked":false` (optional) says that nobody could check these results: players reported their own, alone. It is shown beside the
