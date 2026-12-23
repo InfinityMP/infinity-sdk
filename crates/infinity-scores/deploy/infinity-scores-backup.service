@@ -1,0 +1,15 @@
+# A copy of the leaderboards and of the service's key, kept 7 days in /var/lib/infinity-scores/backups.
+[Unit]
+Description=Copy of the leaderboards
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/infinity-scores/backup.sh
+User=infinity-scores
+StateDirectory=infinity-scores
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

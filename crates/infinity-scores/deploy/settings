@@ -1,0 +1,6 @@
+# The service's own address, exactly as players' games are given it: their passes are made out to it.
+ADDRESS=https://scores.example.net
+
+# A network of your own. Without these, the players are Infinity's.
+#INFINITY_IDENTITY=https://id.example.net
+#INFINITY_BEHOLDER=https://beholder.example.net

@@ -1,0 +1,29 @@
+# The leaderboards' service, behind a TLS proxy (Caddyfile here). install.sh puts it in place.
+[Unit]
+Description=Leaderboards for every game on the network
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# ADDRESS, and INFINITY_IDENTITY and INFINITY_BEHOLDER for a network of your own.
+EnvironmentFile=/etc/infinity-scores/settings
+ExecStart=/usr/local/bin/infinity-scores serve /etc/infinity-scores/boards.toml ${STATE_DIRECTORY} ${ADDRESS} 127.0.0.1:7320
+User=infinity-scores
+StateDirectory=infinity-scores
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+MemoryMax=256M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

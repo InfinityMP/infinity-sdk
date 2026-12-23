@@ -192,6 +192,13 @@ impl Period {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_boards_that_come_with_the_installer_can_be_read() {
+        assert!(
+            Boards::read(include_str!("../deploy/boards.toml")).is_ok_and(|b| b.get("examplegame", "wins").is_some())
+        );
+    }
+
     /// 2026-12-22 12:00 UTC, a Tuesday.
     const NOW: u64 = 1_797_940_800;
 

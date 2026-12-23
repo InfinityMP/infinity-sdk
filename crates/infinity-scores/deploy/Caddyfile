@@ -1,0 +1,4 @@
+# TLS in front of the service, for Caddy: put this in /etc/caddy/Caddyfile, with your own name.
+scores.example.net {
+	reverse_proxy 127.0.0.1:7320
+}
