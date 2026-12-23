@@ -70,7 +70,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Why not: a code for the program, and seconds to wait before it asks again.
-struct No(StatusCode, &'static str, u32);
+pub(crate) struct No(StatusCode, &'static str, u32);
 
 impl No {
     fn bad(code: &'static str) -> No {
@@ -132,7 +132,7 @@ impl Service {
     }
 
     /// The store's work, away from the threads that serve everybody.
-    async fn stored<T: Send + 'static>(
+    pub(crate) async fn stored<T: Send + 'static>(
         self: &Arc<Service>,
         work: impl FnOnce(&mut Store) -> crate::store::Result<T> + Send + 'static,
     ) -> Result<T, No> {

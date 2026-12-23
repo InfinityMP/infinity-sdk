@@ -53,13 +53,15 @@ fn delete(id: &str, folder: &str) -> Result<(), String> {
 fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), String> {
     let set = |name: &str, usual: &str| std::env::var(name).unwrap_or_else(|_| usual.into());
     let (boards, store) = (boards(file)?, store(folder)?);
+    let identity = set("INFINITY_IDENTITY", infinity::IDENTITY);
+    let gone = infinity_scores::gone::identity(&identity);
     // The service knows its players as any game's server does.
     let players = Server::open(Config {
         game: "scores".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         address: address.trim_end_matches('/').into(),
         key_file: PathBuf::from(folder).join("scores.key"),
-        identity: set("INFINITY_IDENTITY", infinity::IDENTITY),
+        identity,
         beholder: set("INFINITY_BEHOLDER", infinity::BEHOLDER),
         scores: address.into(),
         own_accounts: false,
@@ -71,6 +73,7 @@ fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), Stri
         let l = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("{bind}: {e}"))?;
         println!("leaderboards of {address} on http://{bind}");
         tokio::spawn(service.clone().decide());
+        tokio::spawn(service.clone().forget(gone));
         axum::serve(l, service.router()).with_graceful_shutdown(stopped()).await.map_err(|e| e.to_string())
     })
 }

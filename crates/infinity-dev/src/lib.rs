@@ -77,6 +77,8 @@ pub struct Network {
     pub scores: String,
     folder: PathBuf,
     accounts: Accounts,
+    boards: Arc<Service>,
+    run: tokio::runtime::Handle,
     _ports: std::net::UdpSocket,
 }
 
@@ -203,8 +205,9 @@ impl Network {
         let store = Store::in_memory().map_err(|e| e.to_string())?;
         let service = Service::new(boards, store, &scores, Box::new(move |pass, game| who.check_for(pass, game)));
         tokio::spawn(service.clone().decide());
-        serve(listener, service.router());
-        Ok(Network { identity, beholder, scores, folder: folder.into(), accounts, _ports: held })
+        serve(listener, service.clone().router());
+        let (boards, run) = (service, tokio::runtime::Handle::current());
+        Ok(Network { identity, beholder, scores, folder: folder.into(), accounts, boards, run, _ports: held })
     }
 
     /// Bans a player, or lets them play again. False: there is no such player, or nothing to change.
@@ -215,6 +218,19 @@ impl Network {
         } else {
             registry.unban(player).is_ok_and(|n| n > 0)
         }
+    }
+
+    /// Deletes a player's account. False: there is no such player.
+    pub fn delete(&self, player: &str) -> bool {
+        let now = identity::http::system_clock()() / 1000;
+        self.accounts.registry().delete_discord(&discord::account(player), player, now).is_ok()
+    }
+
+    /// What the leaderboards do every hour, as if this many seconds had passed: how many players whose accounts are gone
+    /// they forgot. Not from inside the network's runtime.
+    pub fn forget_gone(&self, later: u64) -> Result<u32, String> {
+        let ask = infinity_scores::gone::identity(&self.identity);
+        self.run.block_on(self.boards.forget_now(&ask, infinity_scores::unix() + later))
     }
 
     /// Makes two players friends. False: they are, or one of them is nobody.

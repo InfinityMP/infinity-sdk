@@ -5,9 +5,11 @@
 //! - [`boards`]: what a board is, and which month or week it is;
 //! - [`matches`]: what the players of a match agree on. It is kept in memory: who played with whom is never written down;
 //! - [`store`]: the scores, in one SQLite file;
+//! - [`gone`]: the results of a deleted account go too;
 //! - [`http`]: the requests.
 
 pub mod boards;
+pub mod gone;
 pub mod http;
 pub mod matches;
 pub mod store;

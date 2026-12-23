@@ -9,12 +9,16 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use rusqlite::{Connection, OptionalExtension, Row as Sql, Transaction, params};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::path::Path;
 
 pub type Result<T> = rusqlite::Result<T>;
 
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS players (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL,
+    gone INTEGER                   -- since when there is no such account any more, as far as is known
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scores (
     game TEXT NOT NULL, board TEXT NOT NULL,
     period TEXT NOT NULL,          -- 'ever', '2026-12' or '2026-w52'
@@ -265,6 +269,31 @@ impl Store {
             + t.execute("DELETE FROM players WHERE id = ?1", [id])?;
         t.commit()?;
         Ok(n > 0)
+    }
+
+    /// Every account something is kept of.
+    pub fn players(&self) -> Result<Vec<String>> {
+        self.0.prepare("SELECT id FROM players ORDER BY id")?.query_map([], |r| r.get(0))?.collect()
+    }
+
+    /// These accounts are gone, and no others. Forgets those that have been since `before`, and says how many.
+    pub fn gone(&mut self, ids: &[String], now: u64, before: u64) -> Result<u32> {
+        let t = self.0.transaction()?;
+        let known: Vec<String> = t
+            .prepare("SELECT id FROM players WHERE gone IS NOT NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        let ids: HashSet<&String> = ids.iter().collect();
+        for back in known.iter().filter(|id| !ids.contains(id)) {
+            t.execute("UPDATE players SET gone = NULL WHERE id = ?1", [back])?;
+        }
+        for id in ids {
+            t.execute("UPDATE players SET gone = ?2 WHERE id = ?1 AND gone IS NULL", params![id, now])?;
+        }
+        t.execute("DELETE FROM scores WHERE id IN (SELECT id FROM players WHERE gone <= ?1)", [before])?;
+        let n = t.execute("DELETE FROM players WHERE gone <= ?1", [before])?;
+        t.commit()?;
+        Ok(n as u32)
     }
 
     /// A copy of the database, also while the service runs.
