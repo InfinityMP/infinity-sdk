@@ -28,7 +28,8 @@ always did.
   when their routers allow it, else through a relay. Every packet is encrypted, and every name is proven.
 - **Servers.** Yours appears in the list, and a pass tells it who each player is, even while Infinity is down.
 - **Leaderboards**, for ever, by the month or by the week, among everybody or among friends. Your server reports the
-  scores, or the players of a room do, and then a score counts only when most of the others agree.
+  scores, or the players of a room do, and then a score counts only when most of the others agree. *This part is about to
+  change: each game's own server will keep its leaderboards, and there will be no shared one. Don't build on it yet.*
 
 Players come in with their Infinity account. A server that wants name-and-PIN accounts of its own can turn them on, for
 players who have none. They are off unless you ask for them, in the server and in the game, and they are for that one
