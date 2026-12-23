@@ -752,6 +752,14 @@ impl Rooms {
         }
     }
 
+    /// The code of the room the player is in, or is on the way to: an id, when they chose it from the list.
+    pub fn heading(&self) -> Option<String> {
+        match &self.place {
+            Place::Joining(j) => Some(j.want.clone()),
+            _ => self.here().map(|h| h.code),
+        }
+    }
+
     /// The name and account of a player of this room, or of the last one, also when they left. None: nobody of that
     /// number. 0 is nobody's, and ours is not known here either.
     pub fn who_was(&self, peer: u32) -> Option<(&str, &str)> {

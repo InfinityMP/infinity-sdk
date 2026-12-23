@@ -196,7 +196,8 @@ typedef struct InfinityInvite {
 
 /* Invites a friend to the room or server this player is in: INFINITY_E_GONE when there is none. */
 INFINITY_API int infinity_invite(Infinity *inf, const char *name);
-/* The invitations that wait. One is gone after 5 minutes, or when the player followed it. */
+/* The invitations that wait. One is gone after 5 minutes, or when the player followed it. One to where the player is
+   already is not told: they followed it from outside the game. */
 INFINITY_API int infinity_invites(Infinity *inf, InfinityInvite *out, uint32_t cap);
 INFINITY_API int infinity_invite_dismiss(Infinity *inf, const char *id);
 

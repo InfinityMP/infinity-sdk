@@ -89,6 +89,11 @@ impl Invite {
     pub fn id(&self) -> String {
         format!("{INVITE}{}", self.from)
     }
+
+    /// It is to one of these.
+    fn leads_to(&self, at: Option<&str>, server: Option<&str>) -> bool {
+        [at, server].into_iter().flatten().any(|p| p == self.place)
+    }
 }
 
 /// What the player asked for.
@@ -272,8 +277,10 @@ impl Social {
         known.then(|| self.friends.iter().map(|f| f.id.clone()).filter(|id| !id.is_empty()).collect())
     }
 
-    pub fn invites(&mut self, now: Instant) -> Vec<Invite> {
-        self.invites.retain(|i| now.duration_since(i.at) < INVITE_FOR);
+    /// `at`: where the player is, or is on the way to.
+    pub fn invites(&mut self, at: Option<&str>, now: Instant) -> Vec<Invite> {
+        let server = self.server.as_deref();
+        self.invites.retain(|i| now.duration_since(i.at) < INVITE_FOR && !i.leads_to(at, server));
         self.invites.clone()
     }
 
@@ -478,8 +485,9 @@ impl Social {
         }
     }
 
-    /// Invitations that came: the service gives each once.
-    pub fn invited(&mut self, answer: &Value, now: Instant) {
+    /// Invitations that came: the service gives each once. One to where the player is, or is on the way to (`at`), asks
+    /// nothing any more: they followed it from outside the game.
+    pub fn invited(&mut self, answer: &Value, at: Option<&str>, now: Instant) {
         self.invited = Some(now);
         for v in answer["invites"].as_array().into_iter().flatten().take(16) {
             let read = || {
@@ -492,6 +500,9 @@ impl Social {
             // One in another form is the game's own, from before it used this.
             let Some(i) = read() else { continue };
             self.invites.retain(|old| old.from != i.from);
+            if i.leads_to(at, self.server.as_deref()) {
+                continue;
+            }
             self.heard.push_back(Heard::Invite { from: i.from.clone(), id: i.id(), text: i.text.clone() });
             self.invites.push(i);
         }
@@ -587,17 +598,38 @@ mod tests {
         let now = Instant::now();
         let old = json!({"from": "Cid", "data": "00ff"});
         let came = json!({"invites": [old, {"from": "Ann", "data": invitation(&at, &name)}]});
-        bob.invited(&came, now);
-        bob.invited(&came, now);
+        bob.invited(&came, None, now);
+        bob.invited(&came, None, now);
         let told = Heard::Invite { from: "Ann".into(), id: "i.Ann".into(), text: "Ann's room".into() };
         assert_eq!(heard(&mut bob), [told.clone(), told]);
-        assert_eq!(bob.invites(now).len(), 1, "the newer one stands for the older");
+        assert_eq!(bob.invites(None, now).len(), 1, "the newer one stands for the older");
         assert_eq!(bob.place_of("i.Ann"), Some(Ok("K7Q2-M9XD".into())));
         assert_eq!(bob.place_of("i.Ann"), Some(Err(code::GONE)), "used up");
-        bob.invited(&came, now);
+        bob.invited(&came, None, now);
         assert_eq!((bob.dismiss("i.Ann"), bob.dismiss("i.Ann")), (code::OK, code::GONE));
-        bob.invited(&came, now);
-        assert!(bob.invites(now + INVITE_FOR).is_empty(), "it does not wait forever");
+        bob.invited(&came, None, now);
+        assert!(bob.invites(None, now + INVITE_FOR).is_empty(), "it does not wait forever");
+    }
+
+    #[test]
+    fn an_invitation_to_where_the_player_is_asks_nothing() {
+        let now = Instant::now();
+        let from = |who: &str, at: &str| json!({"invites": [{"from": who, "data": invitation(at, "")}]});
+        let (room, server) = (from("Ann", &room_address("K7Q2-M9XD")), from("Cid", "https://play.example.net:7000"));
+        let mut s = Social::new("testgame");
+        s.invited(&room, Some("K7Q2-M9XD"), now);
+        assert_eq!(s.playing_on(Some("https://play.example.net:7000/")), code::OK);
+        s.invited(&server, None, now);
+        assert!(heard(&mut s).is_empty() && s.invites(None, now).is_empty());
+
+        // Elsewhere it is news. It ends when the player gets there another way.
+        assert_eq!(s.playing_on(None), code::OK);
+        s.invited(&room, Some("2222-3333"), now);
+        s.invited(&server, None, now);
+        assert_eq!((heard(&mut s).len(), s.invites(Some("2222-3333"), now).len()), (2, 2));
+        assert_eq!(s.invites(Some("K7Q2-M9XD"), now)[0].from, "Cid");
+        assert_eq!(s.playing_on(Some("https://play.example.net:7000")), code::OK);
+        assert!(s.invites(None, now).is_empty());
     }
 
     #[test]
@@ -606,7 +638,7 @@ mod tests {
         let long = invitation(&at, &"\u{1f600}".repeat(48));
         assert!(long.len() <= 1024, "{}", long.len());
         let mut s = Social::new("testgame");
-        s.invited(&json!({"invites": [{"from": "Ann", "data": long}]}), Instant::now());
+        s.invited(&json!({"invites": [{"from": "Ann", "data": long}]}), None, Instant::now());
         assert_eq!(s.place_of("i.Ann"), Some(Ok(at)));
     }
 
@@ -623,7 +655,7 @@ mod tests {
         s.accounts(&json!({"friendAccounts": [{"name": "Bob", "uid": "uid-Bob"}]}));
         assert_eq!(s.friends[0].id, "uid-Bob");
         assert_eq!(s.work(1, None, t), Work::Invites);
-        s.invited(&json!({"invites": []}), t);
+        s.invited(&json!({"invites": []}), None, t);
         assert_eq!(s.work(1, None, t), Work::Wait(at(10)));
         s.leave_invites = true;
         assert_eq!(s.work(1, None, at(29)), Work::Wait(at(30)), "somebody else asks for them");

@@ -4,6 +4,8 @@
 mod browser;
 mod common;
 
+use std::time::{Duration, Instant};
+
 use browser::log_in;
 use common::{GAME, Player, folder, network};
 use infinity::account::{FILE, Lookup, load_from};
@@ -78,6 +80,18 @@ fn an_invitation_opens_a_hidden_room() {
     assert_eq!(dan.inf.join(&id), code::OK);
     dan.until("in the room", |p| p.stage() == Stage::Joined);
     assert!(dan.inf.invites().is_empty() && dan.inf.join(&id) == code::GONE, "it is used up");
+
+    // Asked again now that he is there: there is nothing to tell him.
+    dan.told.clear();
+    assert_eq!(cid.inf.invite("Player-3"), code::WAIT);
+    asked(&mut cid, "Player-3", code::OK, "You invited Player-3.");
+    let since = Instant::now();
+    dan.until("time to look twice", |p| p.inf.invites().is_empty() && since.elapsed() > Duration::from_secs(7));
+    assert!(!dan.told.iter().any(|t| matches!(t, Told::Social(Heard::Invite { .. }))), "{:?}", dan.told);
+    // Out of the room it is news again.
+    dan.inf.with(|r, now| r.leave(now));
+    assert_eq!(cid.inf.invite("Player-3"), code::WAIT);
+    dan.until("the next one", |p| p.told.contains(&Told::Social(came.clone())));
 }
 
 #[test]

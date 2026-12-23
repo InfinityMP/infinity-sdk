@@ -433,7 +433,8 @@ impl Infinity {
     }
 
     pub fn invites(&self) -> Vec<Invite> {
-        self.look(|s| s.invites(Instant::now()))
+        let at = self.shared.lock().heading();
+        self.look(|s| s.invites(at.as_deref(), Instant::now()))
     }
 
     pub fn invite_dismiss(&self, id: &str) -> i32 {
@@ -983,7 +984,7 @@ fn ask_friends(shared: &Shared, session: &Session) {
         if c.me.sign != Sign::In {
             continue;
         }
-        let number = number.unwrap_or_default();
+        let (number, heading) = (number.unwrap_or_default(), c.heading());
         let s = &mut c.social;
         match job {
             Next::Scores(work, _) => c.scores.answered(&work, answer, now),
@@ -992,7 +993,7 @@ fn ask_friends(shared: &Shared, session: &Session) {
                 (Work::Tell(place), Ok(_)) => s.told(number, place.clone()),
                 (Work::List, Ok(v)) => s.list(&v, now),
                 (Work::Ids, Ok(v)) => s.accounts(&v),
-                (Work::Invites, Ok(v)) => s.invited(&v, now),
+                (Work::Invites, Ok(v)) => s.invited(&v, heading.as_deref(), now),
                 (Work::Wait(_), Ok(_)) => {}
                 (work, Err(t)) => {
                     // What it does not take, it does not take the next time either.
@@ -1014,6 +1015,11 @@ enum Next {
 }
 
 impl Core {
+    /// Where the player is, or is on the way to. What they chose outside the game counts before the game hears of it.
+    fn heading(&self) -> Option<String> {
+        self.rooms.heading().or_else(|| self.play.clone())
+    }
+
     /// What the friends' thread does next in this sign-in. Err: nothing for so long.
     fn next(&mut self, sign_in: u64, now: Instant) -> Result<Next, Duration> {
         let here = self.rooms.here();
