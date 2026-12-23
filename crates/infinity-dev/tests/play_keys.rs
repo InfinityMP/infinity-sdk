@@ -39,7 +39,6 @@ fn player(n: usize, key: &str) -> Player {
 }
 
 #[test]
-#[ignore = "needs an Identity service that makes play keys"]
 fn a_game_plays_with_a_key_of_its_own() {
     let keys = ["Player-0", "Player-1"].map(play_key);
     let (mut ann, mut bob) = (player(0, &keys[0]), player(1, &keys[1]));

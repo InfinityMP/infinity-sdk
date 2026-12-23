@@ -319,7 +319,7 @@ dependencies = [
 [[package]]
 name = "config"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=b9cef4cf8db98f21b526520aecf4635438c24643#b9cef4cf8db98f21b526520aecf4635438c24643"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=77a18d5a7a7735d448e23a2f4bff8efb1842b87c#77a18d5a7a7735d448e23a2f4bff8efb1842b87c"
 dependencies = [
  "serde",
  "toml",
@@ -465,7 +465,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -828,7 +828,7 @@ dependencies = [
 [[package]]
 name = "identity"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=b9cef4cf8db98f21b526520aecf4635438c24643#b9cef4cf8db98f21b526520aecf4635438c24643"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=77a18d5a7a7735d448e23a2f4bff8efb1842b87c#77a18d5a7a7735d448e23a2f4bff8efb1842b87c"
 dependencies = [
  "argon2",
  "axum",
@@ -848,7 +848,7 @@ dependencies = [
 [[package]]
 name = "identity-token"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=b9cef4cf8db98f21b526520aecf4635438c24643#b9cef4cf8db98f21b526520aecf4635438c24643"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=77a18d5a7a7735d448e23a2f4bff8efb1842b87c#77a18d5a7a7735d448e23a2f4bff8efb1842b87c"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1149,7 +1149,7 @@ dependencies = [
 [[package]]
 name = "product"
 version = "0.1.1"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=b9cef4cf8db98f21b526520aecf4635438c24643#b9cef4cf8db98f21b526520aecf4635438c24643"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=77a18d5a7a7735d448e23a2f4bff8efb1842b87c#77a18d5a7a7735d448e23a2f4bff8efb1842b87c"
 
 [[package]]
 name = "quinn"
@@ -1204,7 +1204,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -49,6 +49,7 @@ pub fn with(accounts: Accounts, identity: &str) -> Accounts {
         required: false,
         delete_untied_after_hours: 0,
         custom_message: None,
+        ..DiscordLinks::default()
     };
     let oauth = OAuth::new("100000000000000001", identity, None, Vec::new(), Vec::new(), Arc::new(StandIn));
     accounts.with_discord(Some(Arc::new(links))).with_oauth(Some(Arc::new(oauth)))
