@@ -1089,7 +1089,9 @@ fn ask_scores(session: &Session, work: &scores::Work, ids: &[String]) -> Result<
         scores::Work::Rows(Ask { at, board, which, first, count }) => {
             let mut part = format!("first={first}&count={count}");
             let id = board.split_once(':').map_or(board.as_str(), |(id, period)| {
-                part = format!("period={period}&{part}");
+                if !period.is_empty() {
+                    part = format!("period={period}&{part}");
+                }
                 id
             });
             match which {

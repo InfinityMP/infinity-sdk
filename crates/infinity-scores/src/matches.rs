@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the players of a match agree on. Each player's game tells the whole result; a player's line counts when more
-//! than half of the others who have a say tell the same of them. Nobody has a say about themselves.
+//! than half of the others who have a say tell the same of them. Nobody has a say about themselves, but nothing counts of
+//! somebody who told nothing: else two could make up a match and write what they like under a third's name.
 //!
 //! Only who was there has a say: somebody whom more than half of the other results name.
 
@@ -20,7 +21,7 @@ pub const MOST_LINES: usize = 64;
 /// What somebody tells of a player.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
-    /// Their gamertag as their own pass has it. Empty: it is not known here, whatever others say.
+    /// Their gamertag as their own pass has it. Empty: it is somebody else who tells of them.
     pub name: String,
     pub score: Score,
 }
@@ -119,13 +120,13 @@ fn agreed(all: &BTreeMap<String, Told>) -> Told {
     let say: Vec<_> = all.iter().filter(|(who, _)| most(named(who), all.len() - 1)).collect();
     let mut counts = Told::new();
     for who in say.iter().flat_map(|(_, told)| told.keys()) {
+        // Who they are is for their own pass to say, and that they were there.
+        let Some(own) = all.get(who).and_then(|told| told.get(who)) else { continue };
         let others: Vec<_> = say.iter().filter(|(by, _)| *by != who).map(|(_, told)| told.get(who)).collect();
         let lines: Vec<&Line> = others.iter().copied().flatten().collect();
         let same = |of: &Line| lines.iter().filter(|l| l.score == of.score).count();
         if let Some(line) = lines.iter().find(|l| most(same(l), others.len())) {
-            // Who they are is for their own pass to say, not for the others.
-            let name = all.get(who).and_then(|told| told.get(who)).map(|own| own.name.clone()).unwrap_or_default();
-            counts.insert(who.clone(), Line { name, score: line.score.clone() });
+            counts.insert(who.clone(), Line { name: own.name.clone(), score: line.score.clone() });
         }
     }
     counts
@@ -169,10 +170,10 @@ mod tests {
         let by = |ann: &str, bob: &str, cid: &str| {
             Told::from([("ann".into(), line(ann)), ("bob".into(), line(bob)), ("cid".into(), line(cid))])
         };
-        // Cid never came with a pass, whatever the two others call them.
+        // Cid told nothing, whatever the two others say of them.
         let all = [("ann".into(), by("Ann", "x", "Famous")), ("bob".into(), by("x", "Bob", "Famous"))].into();
         let names: Vec<_> = agreed(&all).into_values().map(|l| l.name).collect();
-        assert_eq!(names, ["Ann", "Bob", ""]);
+        assert_eq!(names, ["Ann", "Bob"]);
     }
 
     #[test]

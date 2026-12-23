@@ -54,6 +54,9 @@ fn delete(id: &str, folder: &str) -> Result<(), String> {
 fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), String> {
     let set = |name: &str, usual: &str| std::env::var(name).unwrap_or_else(|_| usual.into());
     let (boards, store) = (boards(file)?, store(folder)?);
+    for b in boards.all.iter().filter(|b| b.servers.iter().any(|s| s == "*")) {
+        println!("board {}: any server may report here, under any gamertag. That is for trying", b.id);
+    }
     let identity = set("INFINITY_IDENTITY", infinity::IDENTITY);
     let (gone, friends) = (infinity_scores::gone::identity(&identity), infinity_scores::friends::identity(&identity));
     // The service knows its players as any game's server does.

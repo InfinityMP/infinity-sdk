@@ -25,7 +25,7 @@ don't know, so you may say more than what is here.
 
 - The first board is the one that is shown first. At most 500.
 - `id` is 1 to 32 lower-case letters, digits and dashes. It stays the same for ever; `title` may change. Titles, those of groups and
-  columns too, have 48 characters at most: what is longer is cut.
+  columns too, have 48 characters at most: what is longer may be cut.
 - `group` (optional) puts boards together under one heading: the tracks of a game, its modes.
 - `columns`: what the numbers of a line are. The first is its `value`, the next ones are `also`, in that order; 5 in all. `unit` is
   `number`, which it is when it isn't there, or `ms`: a time in milliseconds, shown as `1:23.456`, and from an hour on as `1:30:00`.
@@ -99,7 +99,7 @@ date for a while: whoever has to know for certain who a player is checks their p
 - Keep everything under the pass's `uid`, never under the name: a player can take another gamertag. Take the new name from the next pass
   they bring.
 - **Take a name from a pass and from nothing else.** What other players' games report about somebody may be made up. Keep nothing of an
-  account that never came to you with a pass.
+  account that never came to you with a pass, and count nothing for a player whose own game didn't report that match.
 - A gamertag belongs to one player at a time. When somebody brings a pass with a name that you have for another account, that account's
   name is out of date: show it as empty until its player comes back, and find the newcomer under it.
 - **Deleted accounts.** What you keep of a player goes within 30 days of the end of their account. Ask now and then, at best every day:

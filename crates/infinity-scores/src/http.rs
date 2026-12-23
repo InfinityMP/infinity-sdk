@@ -44,6 +44,8 @@ const DECIDE_EVERY: Duration = Duration::from_millis(500);
 /// The most rows, and accounts, in one request.
 const MOST_ROWS: u32 = 100;
 const MOST_IDS: usize = 500;
+/// How many read at the same time.
+const READERS: usize = 4;
 /// What a server's signature is for, beside Beholder's.
 const SIGNED_FOR: &str = "result";
 
@@ -62,9 +64,9 @@ pub type Check = Box<dyn Fn(&str) -> Result<Player, i32> + Send + Sync>;
 pub struct Service {
     boards: Boards,
     store: Mutex<Store>,
-    /// The same store for those who only read, so that they and a match that ends don't wait for each other. None: it is
-    /// in memory, and there is one.
-    reads: Option<Mutex<Store>>,
+    /// The same store for those who only read, a few times over, so that they wait neither for a match that ends nor for one
+    /// long career. None: it is in memory, and there is one.
+    reads: Vec<Mutex<Store>>,
     check: Check,
     /// Who asks whose friends these are, and what is known of it.
     pub(crate) who_are: Ask,
@@ -107,13 +109,10 @@ type Answer = Result<Json<Value>, No>;
 
 impl Service {
     pub fn new(boards: Boards, store: Store, address: &str, check: Check, who_are: Ask) -> Arc<Service> {
-        let reads = store.reader().unwrap_or_else(|e| {
-            eprintln!("infinity-scores: store: {e}");
-            None
-        });
+        let reader = |_| store.reader().inspect_err(|e| eprintln!("infinity-scores: store: {e}")).ok().flatten();
         Arc::new(Service {
             boards,
-            reads: reads.map(Mutex::new),
+            reads: (0..READERS).map_while(reader).map(Mutex::new).collect(),
             store: Mutex::new(store),
             check,
             who_are,
@@ -133,6 +132,10 @@ impl Service {
         let grown = |(left, at): Left| left + (now - at).as_secs_f64() / every.as_secs_f64();
         if all.len() > 50_000 {
             all.retain(|_, v| now - v.1 < Duration::from_secs(60));
+            // Still so many: they all begin anew, or each question would look through them.
+            if all.len() > 25_000 {
+                all.clear();
+            }
         }
         let left = all.entry((what, who.into())).or_insert((most, now));
         *left = (grown(*left).min(most), now);
@@ -150,8 +153,12 @@ impl Service {
             _ => No(StatusCode::UNAUTHORIZED, "TOKEN_INVALID", 0),
         })?;
         self.within(limit, &player.id)?;
+        // Mostly there is nothing to write, and then nobody waits for those who do.
         let (id, name) = (player.id.clone(), player.name.clone());
-        self.stored(move |s| s.named(&id, &name, unix())).await?;
+        if !self.read(move |s| s.is_named(&id, &name)).await? {
+            let (id, name) = (player.id.clone(), player.name.clone());
+            self.stored(move |s| s.named(&id, &name, unix())).await?;
+        }
         Ok(player)
     }
 
@@ -169,7 +176,11 @@ impl Service {
         work: impl FnOnce(&Store) -> crate::store::Result<T> + Send + 'static,
     ) -> Result<T, No> {
         let its = self.clone();
-        worked(tokio::task::spawn_blocking(move || work(&lock(its.reads.as_ref().unwrap_or(&its.store))))).await
+        let reading = move || match (its.reads.iter().find_map(|s| s.try_lock().ok()), its.reads.first()) {
+            (Some(free), _) => work(&free),
+            (None, first) => work(&lock(first.unwrap_or(&its.store))),
+        };
+        worked(tokio::task::spawn_blocking(reading)).await
     }
 
     /// The store's work, away from the threads that serve everybody.
@@ -297,12 +308,16 @@ impl From<Missing> for No {
     }
 }
 
-/// Where somebody asks from, as far as one household goes. The TLS proxy on this machine says it for others: it puts the
-/// address it sees at the end of what they claim.
+/// Where somebody asks from, as far as one household goes. The TLS proxy on this machine, or beside it, says it for others:
+/// it puts the address it sees at the end of what they claim.
 fn network(from: SocketAddr, h: &HeaderMap) -> String {
     let said =
         || h.get_all("X-Forwarded-For").iter().next_back()?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok();
-    let ip: IpAddr = if from.ip().is_loopback() { said().unwrap_or(from.ip()) } else { from.ip() };
+    let near = match from.ip().to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    };
+    let ip: IpAddr = if near { said().unwrap_or(from.ip()) } else { from.ip() };
     match ip.to_canonical() {
         IpAddr::V6(v6) => format!("{:x?}", &v6.segments()[..4]),
         v4 => v4.to_string(),

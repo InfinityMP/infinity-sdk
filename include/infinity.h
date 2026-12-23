@@ -327,9 +327,10 @@ INFINITY_API int infinity_playing_on(Infinity *inf, const char *address);
  * kept of a player (the best, the sum or the last), for how long (ever, a month, a week, or several of them), and whose
  * word counts:
  *   the server's    a game with its own server: infinity_server_report. The surest
- *   the players'    a room's match: every player's game reports the whole result, and a player's line counts when more
- *                   than half of the others say the same. So one player with a changed game gains nothing, but friends
- *                   who cheat together can: for a board that matters, take a server
+ *   the players'    a room's match: every player's game reports the whole result, and a player's line counts when their
+ *                   own game reported too and more than half of the others say the same. So one player with a changed
+ *                   game gains nothing, but friends who cheat together can, and who never reports loses nothing: for a
+ *                   board that matters, take a server
  *   the player's    playing alone: nobody can check it, and the board says so */
 
 typedef struct InfinityResult {
@@ -345,7 +346,7 @@ typedef struct InfinityResult {
 enum { INFINITY_ME = 0 };
 
 /* This is how it ended. In a room, every player's game calls it with the same players and scores, those who left before
- * the end among them if they should count; it may still do so when the room is closed. match: the same text in each of
+ * the end among them if they should count: their games call it as well. It may still do so when the room is closed. match: the same text in each of
  * them, and another for each match in this room ("3"); NULL when playing alone. One of the results is this player's.
  * INFINITY_EV_COUNTED says what became of it, at the latest 90 seconds after the first player's game reported. While the
  * records server does not answer it is kept and sent again, for as long as the game runs. INFINITY_E_REFUSED: there is

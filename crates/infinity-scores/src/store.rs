@@ -139,12 +139,8 @@ fn free(t: &Transaction, id: &str, name: &str, now: u64) -> Result<()> {
         .map(|_| ())
 }
 
-/// Writes down who this is, by the name of a [`crate::matches::Line`]. False: they never came with a pass, so nothing is
-/// kept of them.
-fn known(t: &Transaction, id: &str, name: &str, now: u64) -> Result<bool> {
-    if name.is_empty() {
-        return t.prepare_cached("SELECT 1 FROM players WHERE id = ?1")?.exists([id]);
-    }
+/// Writes down who this is, by the name of a [`crate::matches::Line`].
+fn known(t: &Transaction, id: &str, name: &str, now: u64) -> Result<()> {
     if id.starts_with(own::ID) {
         // An account of a server's own is named as it likes, and takes nobody's gamertag.
         t.prepare_cached(
@@ -152,15 +148,15 @@ fn known(t: &Transaction, id: &str, name: &str, now: u64) -> Result<bool> {
              CASE WHEN EXISTS (SELECT 1 FROM players WHERE name = ?2 COLLATE NOCASE) THEN '' ELSE ?2 END, ?3",
         )?
         .execute(params![id, name, now])?;
-        return Ok(true);
+        return Ok(());
     }
     free(t, id, name, now)?;
     t.prepare_cached(
         "INSERT INTO players (id, name, at) VALUES (?1, ?2, ?3)
          ON CONFLICT DO UPDATE SET name = ?2, at = ?3 WHERE name <> ?2",
     )?
-    .execute(params![id, name, now])?;
-    Ok(true)
+    .execute(params![id, name, now])
+    .map(|_| ())
 }
 
 impl Store {
@@ -176,6 +172,12 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.execute_batch(SCHEMA)?;
+        // Scores from before the totals.
+        db.execute(
+            "INSERT INTO totals SELECT board, period, COUNT(*) FROM scores WHERE NOT EXISTS (SELECT 1 FROM totals)
+             GROUP BY board, period",
+            [],
+        )?;
         Ok(Store(db))
     }
 
@@ -186,6 +188,13 @@ impl Store {
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.pragma_update(None, "query_only", true)?;
         Ok(Some(Store(db)))
+    }
+
+    /// Whether [`Store::named`] would change nothing.
+    pub fn is_named(&self, id: &str, name: &str) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM players WHERE name = ?2 COLLATE NOCASE AND id <> ?1)
+                       OR EXISTS (SELECT 1 FROM players WHERE id = ?1 AND name <> ?2)";
+        self.0.prepare_cached(sql)?.query_row([id, name], |r| r.get(0)).map(|other: bool| !other)
     }
 
     /// The gamertag of this account by now, as its pass says. Whoever had it before has another one. An account that nothing
@@ -217,9 +226,11 @@ impl Store {
             return Ok(false);
         }
         for (who, line) in lines {
-            if !known(&t, who, &line.name, now)? {
+            // Nothing is kept of somebody whom nobody can name.
+            if line.name.is_empty() {
                 continue;
             }
+            known(&t, who, &line.name, now)?;
             for p in &b.periods {
                 count(&t, b, &p.name(now), who, &line.score, now)?;
             }
@@ -488,15 +499,13 @@ mod tests {
         assert_eq!(short(&all), [(1, "ANN", 9), (2, "", 7), (3, "Gus", 6), (4, "BOB", 5)]);
         assert_eq!(who(&s, "gus"), None);
         assert!(s.delete("own-1").unwrap() && s.delete("own-2").unwrap());
-        // Nothing is kept of somebody who never came with a pass, and of who did it goes on.
-        s.count(&b, "4", &one("eve", "", 7), NOW).unwrap();
-        s.count(&b, "5", &one("bob", "", 6), NOW).unwrap();
-        assert_eq!(short(&s.rows(at("ever"), 0, 9).unwrap()), [(1, "ANN", 9), (2, "BOB", 6)]);
         // Somebody's pass says Ann: then the first one has another name by now, until her pass says which.
-        s.count(&b, "6", &one("eve", "Ann", 7), NOW).unwrap();
+        s.count(&b, "4", &one("eve", "Ann", 7), NOW).unwrap();
         assert_eq!(short(&s.rows(at("ever"), 0, 2).unwrap()), [(1, "", 9), (2, "Ann", 7)]);
         assert_eq!((who(&s, "ann"), who(&s, "")), (Some(("eve".into(), "Ann".into())), None));
+        assert!(!s.is_named("ann", "Annie").unwrap() && !s.is_named("dan", "ANN").unwrap());
         s.named("ann", "Annie", NOW).unwrap();
+        assert!(s.is_named("ann", "Annie").unwrap() && s.is_named("dan", "Dan").unwrap());
         assert_eq!(who(&s, "annie"), Some(("ann".into(), "Annie".into())));
         // Who only looks is not written down.
         s.named("dan", "Dan", NOW).unwrap();
@@ -504,11 +513,13 @@ mod tests {
     }
 
     #[test]
-    fn two_who_make_it_up_give_nobody_a_career() {
-        let (mut s, b, now) = (Store::in_memory().unwrap(), board(""), Instant::now());
+    fn two_who_make_it_up_write_nothing_under_another_s_name() {
+        let (mut s, b, now) = (Store::in_memory().unwrap(), board("keep = \"sum\""), Instant::now());
+        // Eve played here once.
+        s.count(&b, "0", &lines(&[("eve", 5, 0)]), NOW).unwrap();
         let (mut m, key) = (Matches::default(), ("b".to_string(), "1".to_string()));
         let by = |who: &str| {
-            let mut all = lines(&[("ann", 1, 0), ("bob", 2, 0), ("somebody", 3, 0)]);
+            let mut all = lines(&[("ann", 1, 0), ("bob", 2, 0), ("somebody", 3, 0), ("eve", 900, 0)]);
             // As the service takes it: only their own pass says who somebody is.
             all.iter_mut().filter(|(id, _)| *id != who).for_each(|(_, l)| l.name.clear());
             all
@@ -517,9 +528,8 @@ mod tests {
             m.tell(&key, who, by(who), now).unwrap();
         }
         let (_, agreed) = m.due(now + WINDOW).remove(0);
-        assert_eq!(agreed.len(), 3, "they agree on it");
         s.count(&b, "1", &agreed, NOW).unwrap();
-        assert_eq!(short(&s.rows(at("ever"), 0, 9).unwrap()), [(1, "BOB", 2), (2, "ANN", 1)]);
+        assert_eq!(short(&s.rows(at("ever"), 0, 9).unwrap()), [(1, "EVE", 5), (2, "BOB", 2), (3, "ANN", 1)]);
         assert_eq!(s.who_is("SOMEBODY").unwrap(), None);
     }
 
@@ -539,6 +549,12 @@ mod tests {
             assert!(s.delete("ann").unwrap());
             assert_eq!((r.total(at("ever")).unwrap(), r.total(at("2026-12")).unwrap()), (1, 1));
             assert!(r.0.execute("DELETE FROM scores", []).is_err(), "it only reads");
+            // A file from before the totals.
+            s.count(&b, "3", &lines(&[("ann", 3, 0)]), NOW).unwrap();
+            s.0.execute("DELETE FROM totals", []).unwrap();
+            drop(s);
+            let s = Store::open(&folder.join("scores.db")).unwrap();
+            assert_eq!((s.total(at("ever")).unwrap(), s.total(at("2026-12")).unwrap()), (2, 2));
         }
         std::fs::remove_dir_all(&folder).unwrap();
     }
