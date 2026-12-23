@@ -19,7 +19,7 @@ use crate::session::{Session, Trouble};
 use crate::signin::{SignIn, Step};
 use crate::social::{self, Act, Friend, Heard, Invite, Social, Work};
 use crate::token::{Got, Player, SELF};
-use crate::{BEHOLDER, IDENTITY, Log, SCORES, code};
+use crate::{BEHOLDER, IDENTITY, Log, code};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use beholder_client::engine::{Done, IncomingJoin, Job, JoinAnswer, RelayPass, STUN_HOSTS};
@@ -55,8 +55,8 @@ pub struct Settings {
     pub folder: PathBuf,
     pub identity: String,
     pub beholder: String,
-    /// The leaderboards.
-    pub scores: String,
+    /// The address of the game's records server, which has its leaderboards. Empty: the server the game is on has them.
+    pub records: String,
     /// Another folder for the account file every Infinity game shares.
     pub accounts: Option<PathBuf>,
     /// To try the relay on one network.
@@ -80,7 +80,7 @@ impl Settings {
             folder: folder.into(),
             identity: set("INFINITY_IDENTITY").unwrap_or_else(|| IDENTITY.into()),
             beholder: set("INFINITY_BEHOLDER").unwrap_or_else(|| BEHOLDER.into()),
-            scores: set("INFINITY_SCORES").unwrap_or_else(|| SCORES.into()),
+            records: set("INFINITY_RECORDS").unwrap_or_default(),
             accounts: None,
             force_relay: set("INFINITY_FORCE_RELAY").as_deref() == Some("1"),
             leave_invitations: false,
@@ -186,7 +186,8 @@ struct Shared {
     /// The network thread may go on: it waits here when the socket is the game's.
     net: Condvar,
     game: String,
-    scores: String,
+    records: String,
+    log: Log,
     start: Instant,
 }
 
@@ -292,7 +293,8 @@ impl Infinity {
             own: Condvar::new(),
             net: Condvar::new(),
             game,
-            scores: crate::base(&s.scores),
+            records: crate::base(&s.records),
+            log: s.log.clone(),
             start: Instant::now(),
         });
         let (jobs, todo) = channel();
@@ -483,9 +485,24 @@ impl Infinity {
         if !lines.iter().any(|l| l.id == me.1) {
             return code::ARGUMENT;
         }
-        let r = c.scores.report(Report { board: board.into(), id, lines }, Instant::now());
+        let Some(at) = self.records(&c) else {
+            drop(c);
+            return self.no_records();
+        };
+        let r = c.scores.report(Report { at, board: board.into(), id, lines }, Instant::now());
         self.shared.friends.notify_all();
         r
+    }
+
+    /// The address of whoever has the leaderboards now.
+    fn records(&self, c: &Core) -> Option<String> {
+        let named = Some(self.shared.records.as_str()).filter(|r| !r.is_empty());
+        named.or(c.social.server()).map(String::from)
+    }
+
+    fn no_records(&self) -> i32 {
+        self.shared.log.line("no leaderboards: the game names no records server, and is on no server");
+        code::REFUSED
     }
 
     /// The account and name of a player of this room, or of the last one. 0, or our own number: the player here.
@@ -502,7 +519,11 @@ impl Infinity {
         if c.me.sign != Sign::In {
             return code::SIGNED_OUT;
         }
-        let r = c.scores.ask(Ask { board: board.into(), which, first: first.max(1), count });
+        let Some(at) = self.records(&c) else {
+            drop(c);
+            return self.no_records();
+        };
+        let r = c.scores.ask(Ask { at, board: board.into(), which, first: first.max(1), count });
         self.shared.friends.notify_all();
         r
     }
@@ -985,7 +1006,7 @@ fn ask_friends(shared: &Shared, session: &Session) {
         };
         let answer = match &job {
             Next::Social(work) => do_work(session, work, &shared.game),
-            Next::Scores(work, ids) => ask_scores(session, work, ids, &format!("{}/v1/{}", shared.scores, shared.game)),
+            Next::Scores(work, ids) => ask_scores(session, work, ids),
         };
         let (mut c, now) = (shared.lock(), Instant::now());
         // Somebody else may have signed in meanwhile: this is not for them.
@@ -1057,24 +1078,25 @@ impl Core {
     }
 }
 
-/// `at`: the game's boards.
-fn ask_scores(session: &Session, work: &scores::Work, ids: &[String], at: &str) -> Result<Value, Trouble> {
-    let (method, path, body) = match work {
+/// Asks the server that has the board, as `docs/records.md` says.
+fn ask_scores(session: &Session, work: &scores::Work, ids: &[String]) -> Result<Value, Trouble> {
+    let (at, method, path, body) = match work {
         scores::Work::Send(r) => {
             let lines: Vec<Value> = r.lines.iter().map(Line::json).collect();
-            (Method::Post, format!("{}/results", r.board), Some(json!({"match": r.id, "lines": lines})))
+            (&r.at, Method::Post, format!("{}/results", r.board), Some(json!({"match": r.id, "lines": lines})))
         }
-        scores::Work::Became(board, id) => (Method::Get, format!("{board}/results/{id}"), None),
-        scores::Work::Rows(Ask { board, which, first, count }) => match which {
-            Which::All => (Method::Get, format!("{board}?first={first}&count={count}"), None),
-            Which::AroundMe => (Method::Get, format!("{board}?around=me&count={count}"), None),
-            Which::Friends => {
-                (Method::Post, format!("{board}/among?first={first}&count={count}"), Some(json!({"ids": ids})))
+        scores::Work::Became(r) => (&r.at, Method::Get, format!("{}/results/{}", r.board, r.id), None),
+        scores::Work::Rows(Ask { at, board, which, first, count }) => {
+            let (id, period) = board.split_once(':').unwrap_or((board, ""));
+            let part = format!("period={period}&first={first}&count={count}");
+            match which {
+                Which::All => (at, Method::Get, format!("{id}?{part}"), None),
+                Which::AroundMe => (at, Method::Get, format!("{id}?{part}&around=me"), None),
+                Which::Friends => (at, Method::Post, format!("{id}/among?{part}"), Some(json!({"ids": ids}))),
             }
-        },
+        }
     };
-    let place = at.split("/v1/").next().unwrap_or(at);
-    session.call_with_pass(place, method, &format!("{at}/{path}"), body.as_ref())
+    session.call_with_pass(at, method, &format!("{at}/v1/boards/{path}"), body.as_ref())
 }
 
 fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble> {

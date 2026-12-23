@@ -75,8 +75,9 @@ pub struct Config {
     pub key_file: PathBuf,
     pub identity: String,
     pub beholder: String,
-    /// The leaderboards.
-    pub scores: String,
+    /// The address of a records server that takes this server's results. Empty: there is none, as for a server that keeps
+    /// its leaderboards itself.
+    pub records: String,
     /// The server also keeps name-and-PIN accounts of its own, beside its key.
     pub own_accounts: bool,
     pub log: Log,
@@ -428,17 +429,17 @@ impl Shared {
 
     /// Sends the results that wait. One the service will never take is dropped.
     fn send_results(&self, http: &Http) -> Result<(), String> {
-        let (game, scores) = (&self.config.game, base(&self.config.scores));
+        let (game, records) = (&self.config.game, base(&self.config.records));
         loop {
             let Some((board, mut body)) = self.lock().results.front().map(|r| (r.board.clone(), r.body.clone())) else {
                 return Ok(());
             };
-            body["to"] = scores.clone().into();
+            body["to"] = records.clone().into();
             body["publicKey"] = public_key_b64(&self.key).into();
             body["issuedAt"] = unix().into();
             let body = body.to_string();
             let signature = sign(&self.key, "result", game, &board, body.as_bytes());
-            let url = format!("{scores}/v1/{game}/{board}/server-results");
+            let url = format!("{records}/v1/boards/{board}/server-results");
             let head = [("Infinity-Signature", signature.as_str())];
             let r = http.send(Method::Post, &url, &head, Some(body.as_bytes()), QUICK)?;
             if r.status == 429 || r.status >= 500 {
@@ -664,11 +665,6 @@ impl Server {
         }
     }
 
-    /// [`Server::check`] for a service of more than one game, as the leaderboards are: the pass has to be good in `game`.
-    pub fn check_for(&self, pass: &str, game: &str) -> Result<Player, i32> {
-        self.read(pass, game, unix())
-    }
-
     /// Asks the server's own accounts something, with the server's address.
     fn own<R>(&self, what: impl FnOnce(&mut Accounts, &str) -> Result<R, No>) -> Result<R, i32> {
         let Some(own) = &self.shared.own else { return Err(code::REFUSED) };
@@ -795,6 +791,10 @@ impl Server {
     pub fn report(&self, board: &str, the_match: &str, lines: Vec<Line>) -> i32 {
         if !board_ok(board) || board.contains(':') || the_match.is_empty() || lines.len() > LINES {
             return code::ARGUMENT;
+        }
+        if self.shared.config.records.is_empty() {
+            self.shared.config.log.line("no leaderboards: this server names no records server");
+            return code::REFUSED;
         }
         let mut s = self.shared.lock();
         let known = |l: Line| s.names.get(&l.id).map(|name| Line { name: name.clone(), ..l });

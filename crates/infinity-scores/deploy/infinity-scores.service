@@ -1,6 +1,6 @@
 # The leaderboards' service, behind a TLS proxy (Caddyfile here). install.sh puts it in place.
 [Unit]
-Description=Leaderboards for every game on the network
+Description=Leaderboards of the game
 After=network-online.target
 Wants=network-online.target
 

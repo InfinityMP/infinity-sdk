@@ -29,8 +29,8 @@ always did.
   when their routers allow it, else through a relay. Every packet is encrypted, and every name is proven.
 - **Servers.** Yours appears in the list, and a pass tells it who each player is, even while Infinity is down.
 - **Leaderboards**, for ever, by the month or by the week, among everybody or among friends. Your server reports the
-  scores, or the players of a room do, and then a score counts only when most of the others agree. *This part is about to
-  change: each game's own server will keep its leaderboards, and there will be no shared one. Don't build on it yet.*
+  scores, or the players of a room do, and then a score counts only when most of the others agree. Each game keeps its own,
+  on its server or on a small service you run, and launchers and web pages show them: [records.md](docs/records.md).
 
 Players come in with their Infinity account. A server that wants name-and-PIN accounts of its own can turn them on, for
 players who have none. They are off unless you ask for them, in the server and in the game, and they are for that one
@@ -109,10 +109,12 @@ That network has three leaderboards: `wins`, which a room's players report, `ran
 for playing alone. To try your own, write them into an `infinity-boards.toml` where you start it:
 
 ```toml
-[[board]]
 game = "examplegame"
+
+[[board]]
 id = "kills"
 title = "Kills"
+columns = [{ title = "Kills" }, { title = "Deaths" }]  # what the numbers are; unit = "ms" for a time
 word = "players"             # who reports: "players", "server" or "player"
 better = "more"              # or "less", for times
 keep = "sum"                 # of a player: the "best", the "sum" or the "last"
@@ -129,6 +131,6 @@ and runs these examples.
 ## Licence
 
 [MIT](LICENSE): use the SDK in any project, open or closed. Infinity's own network has [rules of its own](#your-app) for the
-games on it. The leaderboards' service, `infinity-scores`, is
+games on it. The ready-made records server, `infinity-scores`, is
 [AGPL-3.0](crates/infinity-scores/LICENSE), and so is [`infinity-dev`](crates/infinity-dev/LICENSE), which contains the
 network's own servers. No part of either goes into a game.

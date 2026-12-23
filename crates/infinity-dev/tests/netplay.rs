@@ -174,6 +174,7 @@ impl Game {
             scores_found: Some(scores_found),
             counted: Some(counted),
             keys: std::ptr::null(),
+            records: std::ptr::null(),
         };
         let net = infinity_netplay::provider(table, settings, |url| PAGES.lock().unwrap().push(url.into())).unwrap();
         Game { inner, net }

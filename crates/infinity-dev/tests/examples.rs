@@ -70,7 +70,7 @@ impl Program {
             .env("INFINITY_ACCOUNTS_DIR", accounts(accounts_in, player))
             .env("INFINITY_IDENTITY", &network.identity)
             .env("INFINITY_BEHOLDER", &network.beholder)
-            .env("INFINITY_SCORES", &network.scores)
+            .env("INFINITY_RECORDS", &network.records)
             .env_remove("NETPLAY_PROVIDER")
             .env_remove("INFINITY_PLAY")
             .stdin(Stdio::null())

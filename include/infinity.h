@@ -68,7 +68,9 @@ typedef struct InfinityConfig {
     const char *data_folder;        /* a folder this game may write to: it keeps a small key there */
     const char *identity;           /* NULL: Infinity. Another network's Identity service, or infinity-dev's */
     const char *beholder;           /* NULL: Infinity. The same, for the list of rooms and servers */
-    const char *scores;             /* NULL: Infinity. The same, for the leaderboards */
+    const char *records;            /* the address of the game's records server, which has its leaderboards, as on the app's
+                                       page: "https://records.example.net". NULL: the server the game is on has them, the
+                                       one of infinity_playing_on. infinity-dev puts its own in place of it */
     void (*log)(void *user, const char *line); /* may be NULL; may come from any thread; never holds a secret */
     void *user;
 } InfinityConfig;
@@ -318,7 +320,10 @@ INFINITY_API int infinity_playing_on(Infinity *inf, const char *address);
 
 /* ---- Leaderboards --------------------------------------------------------------------------------------------- */
 
-/* A game's boards are set up once, with the game: each has an id ("laps-canyon"), what is better (more or less), what is
+/* Every game keeps its own: on its own server, or on a records server that its developer runs (InfinityConfig.records).
+ * docs/records.md says what that server answers; launchers and web pages show the boards from the same answers.
+ *
+ * The boards are set up once, with the game: each has an id ("laps-canyon"), what is better (more or less), what is
  * kept of a player (the best, the sum or the last), for how long (ever, a month, a week, or several of them), and whose
  * word counts:
  *   the server's    a game with its own server: infinity_server_report. The surest
@@ -343,7 +348,8 @@ enum { INFINITY_ME = 0 };
  * the end among them if they should count; it may still do so when the room is closed. match: the same text in each of
  * them, and another for each match in this room ("3"); NULL when playing alone. One of the results is this player's.
  * INFINITY_EV_COUNTED says what became of it, at the latest 90 seconds after the first player's game reported. While the
- * network does not answer it is kept and sent again, for as long as the game runs. */
+ * records server does not answer it is kept and sent again, for as long as the game runs. INFINITY_E_REFUSED: there is
+ * no records server and the game is on no server, or too much waits already. */
 INFINITY_API int infinity_report(Infinity *inf, const char *board, const char *match, const InfinityResult *results,
                                  uint32_t count);
 
@@ -355,8 +361,7 @@ typedef struct InfinityScore {
     int64_t when;                   /* Unix seconds */
     uint32_t me;                    /* 1: this player */
     uint32_t info_size;
-    char name[32];
-    char id[64];
+    char name[32];                  /* "": their new gamertag isn't known yet */
     uint8_t info[64];
 } InfinityScore;
 
@@ -365,7 +370,7 @@ enum { INFINITY_SCORES_ALL = 0, INFINITY_SCORES_FRIENDS = 1, INFINITY_SCORES_ARO
 /* Asks for up to 100 rows of a board: INFINITY_EV_SCORES when they are there. first: from this row on (1 is the top).
  * INFINITY_SCORES_FRIENDS: this player and their friends, with their places on the whole board. INFINITY_SCORES_AROUND_ME:
  * this player in the middle, and first is not looked at. A board that is kept for a month or a week too shows that by
- * "kills:month", "kills:last-month", "kills:week" or "kills:last-week". */
+ * "kills:month", "kills:last-month", "kills:week" or "kills:last-week". INFINITY_E_REFUSED as above. */
 INFINITY_API int infinity_scores_ask(Infinity *inf, const char *board, uint32_t which, uint32_t first, uint32_t count);
 /* The rows last asked for, and how many there are in all: players on the board, or friends on it (total may be NULL). */
 INFINITY_API int infinity_scores(Infinity *inf, InfinityScore *out, uint32_t cap, uint32_t *total);

@@ -30,10 +30,9 @@ pub mod token;
 
 use std::sync::Arc;
 
-/// Infinity's Identity service, its list of rooms and servers, and its leaderboards.
+/// Infinity's Identity service, and its list of rooms and servers. A game's leaderboards are its own server's.
 pub const IDENTITY: &str = "https://id.infinitymp.dev";
 pub const BEHOLDER: &str = "https://beholder.infinitymp.dev";
-pub const SCORES: &str = "https://scores.infinitymp.dev";
 /// The Identity service's first name: never asked, but accounts are kept under it and passes may still name it.
 const FIRST_IDENTITY: &str = "https://id.anarqz.dev";
 

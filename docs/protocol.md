@@ -1,7 +1,7 @@
 # A game server without the SDK
 
 What [`infinity_server.h`](../include/infinity_server.h) does, for a server in any language. You need HTTPS, JSON and
-Ed25519. `IDENTITY`, `BEHOLDER` and `SCORES` are the network's addresses.
+Ed25519. `IDENTITY` and `BEHOLDER` are the network's addresses.
 
 ## 0. Your server's key
 
@@ -84,19 +84,23 @@ beholder-v2\nannounce\n<game>\n\n<body>
 When you close, `POST BEHOLDER/v2/<game>/withdraw` `{"publicKey","issuedAt"}`, signed the same way with `withdraw`. A
 server that just stops leaves the list after 90 seconds.
 
-## 4. Report scores
+## 4. Leaderboards and careers
 
-For a leaderboard that takes your server's word. The board's keeper needs your server's id: its public key in base64url
-without padding, as the server list shows it.
+Keep them yourself, in any way you like, and answer the questions in [records.md](records.md): then launchers and web pages
+show them.
 
-`POST SCORES/v1/<game>/<board>/server-results`
+If you would rather have them kept by [`infinity-scores`](../crates/infinity-scores/README.md), which you run beside your
+server, report each match to it. `RECORDS` is its address, and a board that takes your server's word names your server's id
+in its `servers`: its public key in base64url without padding, as the server list shows it.
+
+`POST RECORDS/v1/boards/<board>/server-results`
 
 ```json
-{"to":"https://scores.example.net","publicKey":"<base64>","issuedAt":1800000000,"match":"6f1c0f6c1c8b4f0e9a37",
- "lines":[{"id":"<uid>","name":"Peppy","score":12,"also":[3,0,0,0],"info":""}]}
+{"to":"https://records.example.net","publicKey":"<base64>","issuedAt":1800000000,"match":"6f1c0f6c1c8b4f0e9a37",
+ "lines":[{"id":"<uid>","name":"Peppy","value":12,"also":[3,0,0,0],"info":""}]}
 ```
 
-- `to` is `SCORES` itself, so that nobody can use your result elsewhere.
+- `to` is `RECORDS` itself, so that nobody can use your result elsewhere.
 - `match` is 16 to 64 letters, digits, `-` or `_`, and another one for each match. A result sent twice counts once.
 - `id` and `name` are from the player's pass. At most 64 lines, and one for each player.
 - `also` has up to four more numbers, kept by the board's own rule, and `info` up to 64 bytes of your own, in base64. Both

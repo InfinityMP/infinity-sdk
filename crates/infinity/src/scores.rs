@@ -39,7 +39,7 @@ pub struct Line {
 
 impl Line {
     pub fn json(&self) -> Value {
-        json!({"id": self.id, "name": self.name, "score": self.score, "also": self.also, "info": B64.encode(&self.info)})
+        json!({"id": self.id, "name": self.name, "value": self.score, "also": self.also, "info": B64.encode(&self.info)})
     }
 
     pub fn good(&self) -> bool {
@@ -62,7 +62,10 @@ pub fn once(lines: Vec<Line>) -> Vec<Line> {
 pub struct Row {
     pub place: u32,
     pub when: i64,
+    /// Whose it is, by name alone: a board tells nobody's account.
     pub line: Line,
+    /// It is this player's.
+    pub me: bool,
 }
 
 fn row(v: &Value) -> Option<Row> {
@@ -71,13 +74,18 @@ fn row(v: &Value) -> Option<Row> {
         *to = from.as_i64().unwrap_or(0);
     }
     let line = Line {
-        id: clean(v["id"].as_str()?, 63),
+        id: String::new(),
         name: clean(v["name"].as_str().unwrap_or_default(), 31),
-        score: v["score"].as_i64()?,
+        score: v["value"].as_i64()?,
         also,
         info: v["info"].as_str().and_then(|i| B64.decode(i).ok()).filter(|i| i.len() <= INFO).unwrap_or_default(),
     };
-    Some(Row { place: v["place"].as_u64()?.try_into().ok()?, when: v["at"].as_i64().unwrap_or(0), line })
+    Some(Row {
+        place: v["place"].as_u64()?.try_into().ok()?,
+        when: v["at"].as_i64().unwrap_or(0),
+        line,
+        me: v["me"] == true,
+    })
 }
 
 /// A board's id, which a time may follow: `kills:month`.
@@ -97,6 +105,8 @@ pub enum Which {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
+    /// The address of the server that has the board.
+    pub at: String,
     pub board: String,
     pub which: Which,
     pub first: u32,
@@ -105,6 +115,8 @@ pub struct Ask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// The address of the server that has the board.
+    pub at: String,
     pub board: String,
     /// The match, by a text only its players know.
     pub id: String,
@@ -131,8 +143,8 @@ pub enum Heard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Work {
     Send(Report),
-    /// What became of this match on this board.
-    Became(String, String),
+    /// What became of this result.
+    Became(Report),
     Rows(Ask),
 }
 
@@ -199,7 +211,7 @@ impl Scores {
         match () {
             _ if self.away.is_some_and(|a| a > now) => Err(self.away),
             _ if s.next > now => Err(Some(s.next)),
-            _ if s.there => Ok(Work::Became(s.report.board.clone(), s.report.id.clone())),
+            _ if s.there => Ok(Work::Became(s.report.clone())),
             _ => Ok(Work::Send(s.report.clone())),
         }
     }
@@ -213,7 +225,7 @@ impl Scores {
             }
             _ => (self.away, self.misses) = (None, 0),
         }
-        let (board, id) = match work {
+        let Report { board, id, .. } = match work {
             // Another one is wanted by now.
             Work::Rows(a) if self.wanted.as_ref() != Some(a) => return,
             Work::Rows(a) => {
@@ -221,7 +233,7 @@ impl Scores {
                 let (mut error, mut text) = (code::OK, String::new());
                 match answer {
                     Ok(v) => {
-                        self.rows = v["rows"].as_array().into_iter().flatten().filter_map(row).collect();
+                        self.rows = v["lines"].as_array().into_iter().flatten().filter_map(row).collect();
                         self.total = v["total"].as_u64().unwrap_or(0) as u32;
                     }
                     Err(t) => {
@@ -231,8 +243,7 @@ impl Scores {
                 }
                 return self.heard.push_back(Heard::Rows { board: a.board.clone(), error, text });
             }
-            Work::Send(r) => (&r.board, &r.id),
-            Work::Became(board, id) => (board, id),
+            Work::Send(r) | Work::Became(r) => r,
         };
         let Some(at) = self.sent.iter().position(|s| s.report.board == *board && s.report.id == *id) else { return };
         let s = &mut self.sent[at];
@@ -263,6 +274,7 @@ fn words(t: &Trouble) -> String {
     match t {
         Trouble::Refused { code, .. } => match code.as_str() {
             "NO_BOARD" => "There is no such leaderboard.".into(),
+            "PERIOD" => "This leaderboard isn't kept for that time.".into(),
             "SERVER_ONLY" => "Only the game's servers report here.".into(),
             _ => t.words(),
         },
@@ -281,7 +293,7 @@ mod tests {
 
     fn report(id: &str, players: usize) -> Report {
         let lines = (0..players).map(|n| line(&format!("id-{n}"), 5)).collect();
-        Report { board: "kills".into(), id: id.into(), lines }
+        Report { at: "https://records.example.net".into(), board: "kills".into(), id: id.into(), lines }
     }
 
     fn refused(code: &str) -> Result<Value, Trouble> {
@@ -308,7 +320,7 @@ mod tests {
         s.answered(&send, down(), t);
         assert_eq!(s.work(t), Err(Some(at(5))));
         s.answered(&send, state("waiting"), at(5));
-        let ask = Work::Became("kills".into(), "1".into());
+        let ask = Work::Became(report("1", 2));
         assert_eq!((s.work(at(6)), s.work(at(7))), (Err(Some(at(7))), Ok(ask.clone())));
         // It was started again.
         s.answered(&ask, refused("NO_MATCH"), at(7));
@@ -387,15 +399,21 @@ mod tests {
     #[test]
     fn the_rows_last_asked_for_are_there() {
         let (mut s, t) = (Scores::default(), Instant::now());
-        let ask = |board: &str| Ask { board: board.into(), which: Which::All, first: 1, count: 10 };
+        let ask = |board: &str| Ask {
+            at: "https://records.example.net".into(),
+            board: board.into(),
+            which: Which::All,
+            first: 1,
+            count: 10,
+        };
         assert_eq!(s.ask(Ask { count: 101, ..ask("kills") }), code::ARGUMENT);
         assert_eq!((s.ask(ask("kills")), s.ask(ask("kills:month"))), (code::WAIT, code::WAIT));
-        let rows = json!({"total": 7, "rows": [{"place": 1, "at": 9, "id": "id-0", "name": "Ann", "score": 5,
+        let rows = json!({"total": 7, "lines": [{"place": 1, "at": 9, "name": "Ann", "value": 5, "me": true,
             "also": [1], "info": B64.encode("map")}, {"place": "x"}]});
         s.answered(&Work::Rows(ask("kills")), Ok(rows.clone()), t);
         assert_eq!((s.news(), s.rows().1), (None, 0), "another board is wanted by now");
         s.answered(&Work::Rows(ask("kills:month")), Ok(rows), t);
-        assert_eq!(s.rows(), (&[Row { place: 1, when: 9, line: line("id-0", 5) }][..], 7));
+        assert_eq!(s.rows(), (&[Row { place: 1, when: 9, line: line("", 5), me: true }][..], 7));
         s.ask(ask("laps"));
         s.answered(&Work::Rows(ask("laps")), down(), t);
         assert_eq!(s.rows(), (&[][..], 0), "never the rows of another board");

@@ -136,7 +136,8 @@ fn a_player_alone_reports_their_own() {
     for (score, best) in [(5, 5), (9, 9), (2, 9)] {
         assert_eq!(report(&p, "best", None, &[(0, score, 0)]), code::WAIT);
         counted(&mut p, "best", code::OK);
-        assert_eq!(rows(&mut p, "best", ALL, 5), (vec![row(1, "Player-3", best, 0, true)], 1));
+        let mine: Vec<Row> = rows(&mut p, "best", ALL, 5).0.into_iter().filter(|r| r.4).collect();
+        assert_eq!(mine.iter().map(|r| (r.1.as_str(), r.2)).collect::<Vec<_>>(), [("Player-3", best)]);
     }
     assert_eq!(report(&p, "ranked", None, &[(0, 5, 0)]), code::WAIT);
     assert_eq!(counted(&mut p, "ranked", code::REFUSED), "Only the game's servers report here.");
@@ -145,4 +146,19 @@ fn a_player_alone_reports_their_own() {
     p.inf.sign_out();
     p.until("signed out", |p| p.inf.me().sign == Sign::Out);
     assert_eq!(report(&p, "best", None, &[(0, 5, 0)]), code::SIGNED_OUT);
+}
+
+#[test]
+fn without_a_records_server_the_boards_are_those_of_the_server_the_game_is_on() {
+    let mut p = Player::with(4, |s| s.records.clear());
+    let ask = |p: &Player| unsafe { infinity_scores_ask(&p.inf, c"best".as_ptr(), ALL, 1, 5) };
+    assert_eq!((report(&p, "best", None, &[(0, 5, 0)]), ask(&p)), (code::REFUSED, code::REFUSED));
+    assert!(p.log.lock().unwrap().iter().any(|l| l.contains("no records server")));
+    // It says where it plays, and that server has boards.
+    assert_eq!(p.inf.playing_on(Some(&network().records)), code::OK);
+    assert_eq!(report(&p, "best", None, &[(0, 5, 0)]), code::WAIT);
+    counted(&mut p, "best", code::OK);
+    assert!(rows(&mut p, "best", ALL, 5).0.iter().any(|r| r.1 == "Player-4" && r.4));
+    assert_eq!(p.inf.playing_on(None), code::OK);
+    assert_eq!(ask(&p), code::REFUSED);
 }

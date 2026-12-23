@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The games' boards, as the operator writes them down:
+//! The game's boards, as its developer writes them down:
 //!
 //! ```toml
-//! [[board]]
 //! game = "examplegame"
+//!
+//! [[board]]
 //! id = "kills"
 //! title = "Kills"
+//! columns = [{ title = "Kills" }, { title = "Deaths" }]   # what the numbers are; unit = "ms" for a time
 //! word = "players"             # whose word counts: "players", "server" or "player" (alone: nobody can check it)
 //! better = "more"              # or "less", for times
 //! keep = "sum"                 # of a player: the "best", the "sum" or the "last"
@@ -13,8 +15,9 @@
 //! most = 500                   # the most one result may give
 //! ```
 
+use crate::ALSO;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -49,13 +52,36 @@ pub enum Period {
     Week,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Unit {
+    #[default]
+    Number,
+    /// A time in milliseconds.
+    Ms,
+}
+
+/// What a number of a line is, for whoever shows it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    pub title: String,
+    #[serde(default)]
+    pub unit: Unit,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Board {
-    pub game: String,
     pub id: String,
     #[serde(default)]
     pub title: String,
+    /// A heading over several boards: the tracks, the modes.
+    #[serde(default)]
+    pub group: String,
+    /// The score's, and those of the numbers beside it.
+    #[serde(default)]
+    pub columns: Vec<Column>,
     pub word: Word,
     #[serde(default)]
     pub better: Better,
@@ -76,8 +102,33 @@ fn ever() -> Vec<Period> {
     vec![Period::Ever]
 }
 
-#[derive(Default)]
-pub struct Boards(BTreeMap<String, BTreeMap<String, Board>>);
+impl Board {
+    /// As `docs/records.md` lists it.
+    pub fn json(&self) -> Value {
+        let mut v = json!({"id": self.id, "title": self.title, "columns": self.columns, "periods": self.periods});
+        if !self.group.is_empty() {
+            v["group"] = json!(self.group);
+        }
+        if self.word == Word::Player {
+            v["checked"] = json!(false);
+        }
+        v
+    }
+}
+
+/// The boards of one game, in the order in which they are shown.
+#[derive(Debug)]
+pub struct Boards {
+    pub game: String,
+    pub all: Vec<Board>,
+}
+
+/// What there is none of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    Board,
+    Period,
+}
 
 fn id_ok(id: &str) -> bool {
     let good = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
@@ -89,15 +140,23 @@ impl Boards {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct All {
+            game: String,
             #[serde(default)]
             board: Vec<Board>,
         }
-        let all: All = toml::from_str(text).map_err(|e| e.to_string())?;
-        let mut boards = Boards::default();
-        for b in all.board {
-            let wrong = |why: &str| Err(format!("board {:?} of {:?}: {why}", b.id, b.game));
-            if !id_ok(&b.id) || !id_ok(&b.game) {
-                return wrong("ids are 1 to 32 lower-case letters, digits and dashes");
+        const IDS: &str = "ids are 1 to 32 lower-case letters, digits and dashes";
+        let All { game, board } = toml::from_str(text).map_err(|e| e.to_string())?;
+        if !id_ok(&game) {
+            return Err(format!("game {game:?}: {IDS}"));
+        }
+        let mut all: Vec<Board> = Vec::new();
+        for mut b in board {
+            let wrong = |why: &str| Err(format!("board {:?}: {why}", b.id));
+            if !id_ok(&b.id) {
+                return wrong(IDS);
+            }
+            if b.columns.len() > 1 + ALSO {
+                return wrong("a line has five numbers at most, so a board has five columns");
             }
             if b.periods.is_empty() || (1..b.periods.len()).any(|n| b.periods[..n].contains(&b.periods[n])) {
                 return wrong("periods are one or more of \"ever\", \"month\" and \"week\", each once");
@@ -105,40 +164,45 @@ impl Boards {
             if (b.word == Word::Server) == b.servers.is_empty() {
                 return wrong("servers are named for the word of a server, and only for that");
             }
-            let game = boards.0.entry(b.game.clone()).or_default();
-            if game.contains_key(&b.id) {
+            if all.iter().any(|a| a.id == b.id) {
                 return wrong("it is there twice");
             }
-            game.insert(b.id.clone(), b);
+            if b.title.is_empty() {
+                b.title = b.id.clone();
+            }
+            if b.columns.is_empty() {
+                b.columns = vec![Column { title: b.title.clone(), unit: Unit::Number }];
+            }
+            all.push(b);
         }
-        Ok(boards)
+        Ok(Boards { game, all })
     }
 
-    pub fn get(&self, game: &str, id: &str) -> Option<&Board> {
-        self.0.get(game)?.get(id)
+    pub fn get(&self, id: &str) -> Option<&Board> {
+        self.all.iter().find(|b| b.id == id)
     }
 
-    pub fn of(&self, game: &str) -> impl Iterator<Item = &Board> {
-        self.0.get(game).into_iter().flat_map(BTreeMap::values)
+    /// The board, and the name of the period somebody asks for: `month`, `last-week`, `2026-11`; nothing for its first.
+    pub fn find(&self, id: &str, when: &str, now: u64) -> Result<(&Board, String), Missing> {
+        let b = self.get(id).ok_or(Missing::Board)?;
+        Ok((b, b.period(when, now).ok_or(Missing::Period)?))
     }
+}
 
-    /// The board and the time a player asks for: `kills`, `kills:month`, `kills:last-week`, `kills:2026-11`.
-    pub fn find(&self, game: &str, asked: &str, now: u64) -> Option<(&Board, String)> {
-        let (id, when) = asked.split_once(':').unwrap_or((asked, ""));
-        let b = self.get(game, id)?;
-        let kept = |p: Period| b.periods.contains(&p);
-        let when = match when {
-            "" => b.periods[0].name(now),
+impl Board {
+    fn period(&self, when: &str, now: u64) -> Option<String> {
+        let kept = |p: Period| self.periods.contains(&p);
+        Some(match when {
+            "" => self.periods[0].name(now),
             "ever" if kept(Period::Ever) => Period::Ever.name(now),
             "month" if kept(Period::Month) => Period::Month.name(now),
             "week" if kept(Period::Week) => Period::Week.name(now),
             "last-month" if kept(Period::Month) => Period::Month.name(Period::Month.begins(now).checked_sub(1)?),
             "last-week" if kept(Period::Week) => Period::Week.name(Period::Week.begins(now).checked_sub(1)?),
             // One that is over, by its name.
-            other if (7..=8).contains(&other.len()) && other.is_ascii() => other.into(),
+            other if self.periods.iter().any(|p| p.names(other)) => other.into(),
             _ => return None,
-        };
-        Some((b, when))
+        })
     }
 }
 
@@ -176,6 +240,17 @@ impl Period {
         }
     }
 
+    /// Whether this is the name of one: of a month, or of a week.
+    fn names(self, name: &str) -> bool {
+        let like: &[u8] = match self {
+            Period::Ever => return false,
+            Period::Month => b"0000-00",
+            Period::Week => b"0000-w00",
+        };
+        let same = |(b, l): (u8, &u8)| if *l == b'0' { b.is_ascii_digit() } else { b == *l };
+        name.len() == like.len() && name.bytes().zip(like).all(same)
+    }
+
     /// Its first second.
     pub fn begins(self, now: u64) -> u64 {
         let day = (now / DAY) as i64;
@@ -194,9 +269,7 @@ mod tests {
 
     #[test]
     fn the_boards_that_come_with_the_installer_can_be_read() {
-        assert!(
-            Boards::read(include_str!("../deploy/boards.toml")).is_ok_and(|b| b.get("examplegame", "wins").is_some())
-        );
+        assert!(Boards::read(include_str!("../deploy/boards.toml")).is_ok_and(|b| b.get("wins").is_some()));
     }
 
     /// 2026-12-22 12:00 UTC, a Tuesday.
@@ -219,16 +292,22 @@ mod tests {
 
     #[test]
     fn a_board_is_found_by_its_id_and_time() {
-        let text = |more: &str| format!("[[board]]\ngame = \"g\"\nid = \"kills\"\nword = \"players\"\n{more}");
+        let one = |more: &str| format!("[[board]]\nid = \"kills\"\nword = \"players\"\n{more}\n");
+        let text = |more: &str| format!("game = \"g\"\n{}", one(more));
         let b = Boards::read(&text("periods = [\"ever\", \"month\"]")).unwrap();
-        let find = |asked: &str| b.find("g", asked, NOW).map(|f| f.1);
-        assert_eq!(find("kills").as_deref(), Some("ever"));
-        assert_eq!(find("kills:month").as_deref(), Some("2026-12"));
-        assert_eq!(find("kills:last-month").as_deref(), Some("2026-11"));
-        assert_eq!(find("kills:2026-10").as_deref(), Some("2026-10"));
-        assert_eq!((find("kills:week"), find("deaths"), find("kills:x")), (None, None, None));
-        let twice = text("") + &text("");
-        for bad in ["x", &text("periods = []"), &text("servers = [\"*\"]"), &text("typo = 1"), &twice] {
+        for (when, is) in [("", "ever"), ("month", "2026-12"), ("last-month", "2026-11"), ("2026-10", "2026-10")] {
+            assert_eq!(b.find("kills", when, NOW).unwrap().1, is);
+        }
+        for when in ["week", "last-week", "x", "2026-w51", "2026-1x", "nothing"] {
+            assert_eq!(b.find("kills", when, NOW).unwrap_err(), Missing::Period, "{when}");
+        }
+        assert_eq!(b.find("deaths", "", NOW).unwrap_err(), Missing::Board);
+        let shown = json!({"id": "kills", "title": "kills", "columns": [{"title": "kills", "unit": "number"}], "periods": ["ever", "month"]});
+        assert_eq!(b.all[0].json(), shown, "what the file leaves out");
+        let six = format!("columns = [{}]", "{ title = \"a\" },".repeat(6));
+        let (twice, nobodys) = (text("") + &one(""), one(""));
+        let more = ["periods = []", "servers = [\"*\"]", "typo = 1", &six].map(text);
+        for bad in ["x", &twice, &nobodys].into_iter().chain(more.iter().map(String::as_str)) {
             assert!(Boards::read(bad).is_err(), "{bad}");
         }
         assert!(Boards::read(&text("").replace("players", "server")).is_err(), "whose?");

@@ -1,9 +1,13 @@
-# The games' boards. The service reads this when it starts: infinity-scores check boards.toml, then restart it.
+# Your game's boards. The service reads this when it starts: infinity-scores check boards.toml, then restart it.
+# Pages and launchers show them in this order.
+
+game = "examplegame"           # the game's id on the network
 
 [[board]]
-game = "examplegame"           # the game's id on the network
 id = "wins"
 title = "Wins"
+columns = [{ title = "Wins" }] # the score, and up to four numbers beside it. unit = "ms" makes one a time
+#group = "Races"               # a heading over several boards
 word = "players"               # whose word counts: the "players" of a room, who must agree; a "server"; one "player" alone
 better = "more"                # or "less", for times
 keep = "sum"                   # of each player: the "best", the "sum" or the "last"

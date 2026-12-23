@@ -57,7 +57,7 @@ pub struct InfinityConfig {
     data_folder: *const c_char,
     identity: *const c_char,
     beholder: *const c_char,
-    scores: *const c_char,
+    records: *const c_char,
     log: Option<LogFn>,
     user: *mut c_void,
 }
@@ -133,7 +133,6 @@ pub struct InfinityScore {
     pub me: u32,
     pub info_size: u32,
     pub name: [u8; 32],
-    pub id: [u8; 64],
     pub info: [u8; 64],
 }
 
@@ -353,15 +352,15 @@ pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut 
         let folder = read(c.data_folder).unwrap_or(".");
         let mut settings = Settings::usual(app_key, version, folder.as_ref(), log);
         settings.own_accounts = c.flags & OWN_ACCOUNTS != 0;
-        let services = [
-            (c.identity, &mut settings.identity),
-            (c.beholder, &mut settings.beholder),
-            (c.scores, &mut settings.scores),
-        ];
+        let services = [(c.identity, &mut settings.identity), (c.beholder, &mut settings.beholder)];
         for (given, usual) in services {
             if let Some(g) = read(given).filter(|g| !g.is_empty()) {
                 *usual = g.into();
             }
+        }
+        // A game names its own always, so here it is infinity-dev that comes first.
+        if settings.records.is_empty() {
+            settings.records = read(c.records).unwrap_or_default().into();
         }
         let Ok(Some(inf)) = catch_unwind(AssertUnwindSafe(|| Infinity::open(settings))) else { return code::ARGUMENT };
         out.write(Box::into_raw(Box::new(inf)));
@@ -929,7 +928,7 @@ pub unsafe extern "C" fn infinity_scores(
     // SAFETY: passed on; the total is a place for a number, or null.
     unsafe {
         with(inf, code::ARGUMENT, |i| {
-            let ((rows, all), me) = (i.scores(), i.me().id);
+            let (rows, all) = i.scores();
             if !total.is_null() {
                 total.write_unaligned(all);
             }
@@ -942,10 +941,9 @@ pub unsafe extern "C" fn infinity_scores(
                     score: r.line.score,
                     also: r.line.also,
                     when: r.when,
-                    me: (r.line.id == me).into(),
+                    me: r.me.into(),
                     info_size: r.line.info.len() as u32,
                     name: text(&r.line.name),
-                    id: text(&r.line.id),
                     info,
                 }
             };
@@ -1009,13 +1007,13 @@ mod tests {
     fn the_header_says_the_same() {
         let c = same! {
             "infinity.h"
-            InfinityConfig { size, flags, app_key, version, data_folder, identity, beholder, scores, log, user }
+            InfinityConfig { size, flags, app_key, version, data_folder, identity, beholder, records, log, user }
             InfinityEvent { size, kind, error, peer, id, name, text }
             InfinityAccount { size, state, online, name, id, avatar_url, code, url, message }
             InfinityFriend { size, state, joinable, name, id, avatar_url, game, join }
             InfinityInvite { size, id, from, text }
             InfinityResult { size, peer, score, also, info, info_size, zero }
-            InfinityScore { size, place, score, also, when, me, info_size, name, id, info }
+            InfinityScore { size, place, score, also, when, me, info_size, name, info }
             InfinityListing { size, kind, players, max_players, official, compatible, id, name, region, version, address, data, data_size }
             InfinityRoomInfo { size, max_players, players, hidden, name, data, data_size }
             InfinityRoom { size, state, me, peers, id, code, name, error }

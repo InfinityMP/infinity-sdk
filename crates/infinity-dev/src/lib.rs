@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A whole Infinity on this computer: the network's own Identity service, Beholder, relay and leaderboards, with made-up
+//! A whole Infinity on this computer: the network's own Identity service, Beholder and relay, a records server, and made-up
 //! players who are signed in already, and a stand-in for Discord to sign in with. Everything listens on this computer
 //! alone, is kept in memory, and is gone when it stops.
 
@@ -34,33 +34,35 @@ pub struct Ports {
     pub identity: u16,
     pub beholder: u16,
     pub relay: u16,
-    pub scores: u16,
+    pub records: u16,
 }
 
 impl Ports {
     /// The usual ones, so that `infinity-dev play` finds the network without being told.
-    pub const USUAL: Ports = Ports { identity: 7461, beholder: 7462, relay: 7463, scores: 7464 };
+    pub const USUAL: Ports = Ports { identity: 7461, beholder: 7462, relay: 7463, records: 7464 };
 }
 
 /// The leaderboards there are, unless the game has a file with its own: one of each kind. `GAME` is the game's id.
 const BOARDS: &str = r#"
-[[board]]           # the players of a room report who won
 game = "GAME"
+
+[[board]]           # the players of a room report who won
 id = "wins"
+title = "Wins"
 word = "players"
 keep = "sum"
 periods = ["ever", "month", "week"]
 
 [[board]]           # the game's server reports, whichever it is
-game = "GAME"
 id = "ranked"
+title = "Ranked"
 word = "server"
 keep = "sum"
 servers = ["*"]
 
 [[board]]           # a player's own best, alone
-game = "GAME"
 id = "best"
+title = "Best"
 word = "player"
 "#;
 
@@ -74,7 +76,8 @@ pub enum Lists {
 pub struct Network {
     pub identity: String,
     pub beholder: String,
-    pub scores: String,
+    /// The game's records server.
+    pub records: String,
     folder: PathBuf,
     accounts: Accounts,
     boards: Arc<Service>,
@@ -91,9 +94,9 @@ fn err(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
 
-/// Where the leaderboards keep their key.
-pub fn scores_folder(folder: &Path) -> PathBuf {
-    folder.join("scores")
+/// Where the records server keeps its key.
+pub fn records_folder(folder: &Path) -> PathBuf {
+    folder.join("records")
 }
 
 /// FNV-1a 64.
@@ -153,6 +156,9 @@ impl Network {
         boards: &str,
     ) -> Result<Network, String> {
         let boards = Boards::read(boards)?;
+        if boards.game != game {
+            return Err(format!("these are the leaderboards of {}, and the network is for {game}", boards.game));
+        }
         let registry = Registry::open(None, &[], 365).map_err(|e| e.to_string())?;
         let clock = identity::http::system_clock();
         for name in players {
@@ -192,23 +198,23 @@ impl Network {
             }
         });
 
-        let (listener, scores) = listen(ports.scores).await?;
-        std::fs::create_dir_all(scores_folder(folder)).map_err(err("the leaderboards' folder"))?;
+        let (listener, records) = listen(ports.records).await?;
+        std::fs::create_dir_all(records_folder(folder)).map_err(err("the records server's folder"))?;
         let who = infinity::server::Server::open(infinity::server::Config {
-            game: "scores".into(),
+            game: game.into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            address: scores.clone(),
-            key_file: scores_folder(folder).join("scores.key"),
+            address: records.clone(),
+            key_file: records_folder(folder).join("records.key"),
             identity: identity.clone(),
             beholder: beholder.clone(),
             ..Default::default()
         })?;
         let store = Store::in_memory().map_err(|e| e.to_string())?;
-        let service = Service::new(boards, store, &scores, Box::new(move |pass, game| who.check_for(pass, game)));
+        let service = Service::new(boards, store, &records, Box::new(move |pass| who.check(pass)));
         tokio::spawn(service.clone().decide());
         serve(listener, service.clone().router());
         let (boards, run) = (service, tokio::runtime::Handle::current());
-        Ok(Network { identity, beholder, scores, folder: folder.into(), accounts, boards, run, _ports: held })
+        Ok(Network { identity, beholder, records, folder: folder.into(), accounts, boards, run, _ports: held })
     }
 
     /// Bans a player, or lets them play again. False: there is no such player, or nothing to change.
@@ -227,8 +233,8 @@ impl Network {
         self.accounts.registry().delete_discord(&discord::account(player), player, now).is_ok()
     }
 
-    /// What the leaderboards do every hour, as if this many seconds had passed: how many players whose accounts are gone
-    /// they forgot. Not from inside the network's runtime.
+    /// What the records server does every hour, as if this many seconds had passed: how many players whose accounts are gone
+    /// it forgot. Not from inside the network's runtime.
     pub fn forget_gone(&self, later: u64) -> Result<u32, String> {
         let ask = infinity_scores::gone::identity(&self.identity);
         self.run.block_on(self.boards.forget_now(&ask, infinity_scores::unix() + later))
@@ -248,7 +254,7 @@ impl Network {
             folder: data.into(),
             identity: self.identity.clone(),
             beholder: self.beholder.clone(),
-            scores: self.scores.clone(),
+            records: self.records.clone(),
             accounts: Some(accounts(&self.folder, player)),
             ..Default::default()
         }

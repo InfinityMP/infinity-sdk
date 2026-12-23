@@ -27,7 +27,8 @@ typedef struct InfinityServerConfig {
                                        share one */
     const char *identity;           /* NULL: Infinity */
     const char *beholder;           /* NULL: Infinity */
-    const char *scores;             /* NULL: Infinity */
+    const char *records;            /* the address of the game's records server, for infinity_server_report. NULL: there is
+                                       none, as for a server that keeps its leaderboards itself (docs/records.md) */
     void (*log)(void *user, const char *line);
     void *user;
     const char *secret_key;         /* this server's, from your app's page: "secret_examplegame_...". Whoever has it is this
@@ -119,7 +120,8 @@ INFINITY_API int infinity_announce(InfinityServer *server, const InfinityServerI
 /* The result of a match, for a leaderboard that takes this server's word (the board's keeper knows it by the id the log
  * shows at the start). match: another text for each match, also after a restart: a result sent twice counts once.
  * Players with an account of the server's own are left out, and so is one this server never checked a pass of. While the
- * network does not answer it is kept and sent again, for as long as the server runs. */
+ * records server does not answer it is kept and sent again, for as long as the server runs. INFINITY_E_REFUSED: there is no
+ * records server, or too much waits already. */
 typedef struct InfinityServerResult {
     uint32_t size;
     uint32_t info_size;

@@ -302,6 +302,11 @@ impl Social {
         })
     }
 
+    /// The server the game is on.
+    pub fn server(&self) -> Option<&str> {
+        self.server.as_deref()
+    }
+
     /// The game is on this server now.
     pub fn playing_on(&mut self, address: Option<&str>) -> i32 {
         let at = address.map(|a| place_at(a).filter(|p| p.contains("://")));

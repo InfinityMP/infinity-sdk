@@ -213,8 +213,8 @@ fn as_rooms(all: &[Shown], f: impl FnOnce(&[NetplayRoom])) {
     f(&all.iter().zip(&names).map(one).collect::<Vec<_>>());
 }
 
-/// The same for the rows of a leaderboard. `me`: the player's account.
-fn as_scores(all: &[scores::Row], me: &str, f: impl FnOnce(&[NetplayScore])) {
+/// The same for the rows of a leaderboard.
+fn as_scores(all: &[scores::Row], f: impl FnOnce(&[NetplayScore])) {
     let one = |r: &scores::Row| {
         let mut s = NetplayScore {
             size: size_of::<NetplayScore>() as u32,
@@ -226,10 +226,9 @@ fn as_scores(all: &[scores::Row], me: &str, f: impl FnOnce(&[NetplayScore])) {
             id: [0; 64],
             info: [0; 64],
             info_size: r.line.info.len() as u32,
-            me: (r.line.id == me).into(),
+            me: r.me.into(),
         };
         put(&mut s.name, &r.line.name);
-        put(&mut s.id, &r.line.id);
         s.info[..r.line.info.len()].copy_from_slice(&r.line.info);
         s
     };
@@ -283,8 +282,7 @@ impl Provider {
                         g.scores_found.iter().for_each(|f| f(g.ctx, request, std::ptr::null(), 0, 0));
                     }
                     Tell::Scores(request, Some((rows, total))) => {
-                        let me = self.infinity().map(|i| i.me().id).unwrap_or_default();
-                        as_scores(&rows, &me, |r| {
+                        as_scores(&rows, |r| {
                             g.scores_found.iter().for_each(|f| f(g.ctx, request, r.as_ptr(), r.len() as u32, total));
                         });
                     }
@@ -1008,20 +1006,26 @@ pub fn provider(game: NetplayGame, settings: Settings, browser: fn(&str)) -> Opt
 pub unsafe extern "C" fn netplay_provider(game: *const NetplayGame) -> *const NetplayProvider {
     let made = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the game's table and its texts, which stay until the provider stopped.
-        let (g, key, build, folder) = unsafe {
+        let (g, key, build, folder, records) = unsafe {
             let g = table_of(game).filter(|g| g.version == VERSION)?;
             (
                 g,
                 key_of(read(g.keys).unwrap_or_default(), read(g.id)?),
                 read(g.build)?,
                 read(g.data_folder).unwrap_or("."),
+                read(g.records).unwrap_or_default(),
             )
         };
         // Without it the room's key is for this run only.
         let _ = std::fs::create_dir_all(folder);
         let log = game_log(&g);
+        let mut settings = Settings::usual(key, build, folder.as_ref(), log.clone());
+        // infinity-dev puts its own in place of the game's.
+        if settings.records.is_empty() {
+            settings.records = records.into();
+        }
         // What is wrong is in the log by then.
-        let made = provider(g, Settings::usual(key, build, folder.as_ref(), log.clone()), browser::open);
+        let made = provider(g, settings, browser::open);
         if made.is_none() {
             log.line("Infinity cannot serve this game");
         }

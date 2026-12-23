@@ -64,7 +64,7 @@ fn a_game_plays_with_a_key_of_its_own() {
         key_file: folder(game).join("server.key"),
         identity: network().identity.clone(),
         beholder: network().beholder.clone(),
-        scores: network().scores.clone(),
+        records: network().records.clone(),
         ..Config::default()
     };
     let (its, others) = (Server::open(config(GAME)).unwrap(), Server::open(config("othergame")).unwrap());

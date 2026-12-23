@@ -88,11 +88,11 @@ mod tests {
 
     /// A service that keeps a score of each of these.
     fn service(who: &[String]) -> Arc<Service> {
-        let boards = Boards::read("[[board]]\ngame = \"g\"\nid = \"b\"\nword = \"players\"\n").unwrap();
+        let boards = Boards::read("game = \"g\"\n[[board]]\nid = \"b\"\nword = \"players\"\n").unwrap();
         let mut store = Store::in_memory().unwrap();
         let line = |id: &String| (id.clone(), Line { name: id.clone(), score: Score::default() });
-        store.count(boards.get("g", "b").unwrap(), "1", &who.iter().map(line).collect::<Told>(), NOW).unwrap();
-        Service::new(boards, store, "https://scores.example.net", Box::new(|_, _| Err(code::REFUSED)))
+        store.count(boards.get("b").unwrap(), "1", &who.iter().map(line).collect::<Told>(), NOW).unwrap();
+        Service::new(boards, store, "https://scores.example.net", Box::new(|_| Err(code::REFUSED)))
     }
 
     fn names(all: &[&str]) -> Vec<String> {

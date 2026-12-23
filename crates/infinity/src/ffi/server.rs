@@ -15,7 +15,7 @@ pub struct InfinityServerConfig {
     key_file: *const c_char,
     identity: *const c_char,
     beholder: *const c_char,
-    scores: *const c_char,
+    records: *const c_char,
     log: Option<LogFn>,
     user: *mut c_void,
     secret_key: *const c_char,
@@ -117,7 +117,8 @@ pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfi
             key_file: key_file.into(),
             identity: service(c.identity, crate::IDENTITY, "INFINITY_IDENTITY"),
             beholder: service(c.beholder, crate::BEHOLDER, "INFINITY_BEHOLDER"),
-            scores: service(c.scores, crate::SCORES, "INFINITY_SCORES"),
+            // As in infinity_open.
+            records: service(std::ptr::null(), read(c.records).unwrap_or_default(), "INFINITY_RECORDS"),
             own_accounts: c.flags & OWN_ACCOUNTS != 0,
             log: log.clone(),
         };
@@ -322,7 +323,7 @@ mod tests {
     fn the_header_says_the_same() {
         let c = same! {
             "infinity_server.h"
-            InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, scores, log, user, secret_key }
+            InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, records, log, user, secret_key }
             InfinityServerResult { size, info_size, id, score, also, info }
             InfinityPlayer { size, name, id, until, own, zero }
             InfinityServerInfo { size, players, max_players, zero, name, region, details }

@@ -89,7 +89,8 @@ typedef struct NetplayScore {
     int64_t also[4];           /* other numbers shown beside it (deaths, laps), or 0 */
     int64_t when;              /* Unix seconds. 0 in a result */
     char name[48];
-    char id[64];               /* NetplayPlayer.id. Where a result has none, the name says who it is */
+    char id[64];               /* NetplayPlayer.id, in a result; where it has none, the name says who it is. "" in the rows of
+                                * a leaderboard, which tell nobody's */
     uint8_t info[64];          /* the game's own, carried as it is: the first info_size */
     uint32_t info_size;
     uint32_t me;               /* 1: the player on this computer */
@@ -139,6 +140,9 @@ typedef struct NetplayGame {
     /* What networks gave this game to be known by, with a space between them, or NULL. None is a secret. A provider takes
      * its own network's and leaves the rest. */
     const char *keys;
+    /* The address of the server that keeps this game's leaderboards: "https://records.example.net". NULL: the server the
+     * game is on has them, or there are none. */
+    const char *records;
 } NetplayGame;
 
 enum {                     /* what NetplayProvider.inbound did with a datagram */

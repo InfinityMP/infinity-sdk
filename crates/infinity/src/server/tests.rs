@@ -33,7 +33,7 @@ impl Folder {
             key_file: self.0.join("server.key"),
             identity: services.into(),
             beholder: services.into(),
-            scores: services.into(),
+            records: services.into(),
             own_accounts: false,
             log: Log::default(),
         }
@@ -520,7 +520,7 @@ fn results_are_signed_and_wait_while_the_leaderboards_are_away() {
     let lines = vec![line("uid-Ann", 1), line("uid-Bob", 7), line("made-up", 99), line("uid-Ann", 5)];
     assert_eq!(s.report("kills", "round 1", lines), code::WAIT);
     let told = || -> Vec<Seen> {
-        let line = "POST /v1/examplegame/kills/server-results";
+        let line = "POST /v1/boards/kills/server-results";
         seen.lock().unwrap().iter().filter(|x| x.line == line).cloned().collect()
     };
     until("it is sent again", || told().len() >= 2);
@@ -533,10 +533,14 @@ fn results_are_signed_and_wait_while_the_leaderboards_are_away() {
     let signature = head.split_once(':').unwrap().1.trim();
     assert_eq!(beholder_proto::verify(key, signature, "result", "examplegame", "kills", &last.body), Ok(()));
     assert_eq!(body["to"], url.as_str());
-    let of = |n: usize| (body["lines"][n]["name"].as_str().unwrap(), body["lines"][n]["score"].as_i64().unwrap());
+    let of = |n: usize| (body["lines"][n]["name"].as_str().unwrap(), body["lines"][n]["value"].as_i64().unwrap());
     assert_eq!((of(0), of(1), body["lines"].as_array().unwrap().len()), (("Bob", 7), ("Ann", 5), 2));
     let ids: Vec<_> = told().iter().map(|x| ask(x)["match"].clone()).collect();
     assert!(ids.iter().all(|id| *id == ids[0] && id.as_str().unwrap().len() == 32), "the same each time: {ids:?}");
+    // One that keeps its leaderboards itself names nobody to send them to.
+    let f = Folder::new("no-results");
+    let s = server(Config { records: String::new(), ..f.config(&url) });
+    assert_eq!(s.report("kills", "1", vec![line("uid-Ann", 5)]), code::REFUSED);
 }
 
 #[test]

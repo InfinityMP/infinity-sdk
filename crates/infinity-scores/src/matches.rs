@@ -67,7 +67,7 @@ impl Match {
 }
 
 /// A match by its game, its board and the id its players gave it.
-pub type Key = (String, String, String);
+pub type Key = (String, String);
 
 #[derive(Default)]
 pub struct Matches(HashMap<Key, Match>);
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn a_match_waits_for_everybody_or_its_time() {
         let (mut m, now) = (Matches::default(), Instant::now());
-        let key = |id: &str| ("g".to_string(), "b".to_string(), id.to_string());
+        let key = |id: &str| ("b".to_string(), id.to_string());
         let both = told(&[("ann", 3), ("bob", 2)]);
         assert_eq!(m.tell(&key("1"), "ann", both.clone(), now), Ok(Verdict::Waiting));
         assert!(m.due(now).is_empty(), "Bob has not told yet");

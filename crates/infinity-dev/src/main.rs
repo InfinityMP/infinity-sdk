@@ -3,7 +3,7 @@
 
 use infinity::run::{Infinity, Settings};
 use infinity::token::Got;
-use infinity_dev::{ATTRIBUTION, Lists, Network, PLAYERS, Ports, accounts, answers, scores_folder};
+use infinity_dev::{ATTRIBUTION, Lists, Network, PLAYERS, Ports, accounts, answers, records_folder};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -88,7 +88,7 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
         };
         std::fs::write(game_file(), game).map_err(|e| e.to_string())?;
         println!("Infinity on this computer, for {game}.\n  players   {}", players.join(", "));
-        println!("  identity  {}\n  beholder  {}\n  scores    {}", n.identity, n.beholder, n.scores);
+        println!("  identity  {}\n  beholder  {}\n  records   {}", n.identity, n.beholder, n.records);
         println!("\n{ATTRIBUTION}\n\nCtrl-C stops it.");
         listen_to_keys(n);
         tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
@@ -97,7 +97,7 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
     for p in players.iter().map(String::as_str).chain([NOBODY]) {
         let _ = std::fs::remove_dir_all(accounts(&folder(), p));
     }
-    let _ = std::fs::remove_dir_all(scores_folder(&folder()));
+    let _ = std::fs::remove_dir_all(records_folder(&folder()));
     let _ = std::fs::remove_file(game_file());
     let _ = std::fs::remove_dir(folder());
     Ok(())
@@ -108,7 +108,7 @@ fn running(player: &str) -> Result<Vec<(&'static str, String)>, String> {
     let p = Ports::USUAL;
     let mut all = Vec::new();
     for (name, port) in
-        [("INFINITY_IDENTITY", p.identity), ("INFINITY_BEHOLDER", p.beholder), ("INFINITY_SCORES", p.scores)]
+        [("INFINITY_IDENTITY", p.identity), ("INFINITY_BEHOLDER", p.beholder), ("INFINITY_RECORDS", p.records)]
     {
         let at = answers(port).ok_or("start the network first: infinity-dev network <game>")?;
         all.push((name, at));

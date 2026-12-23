@@ -1,4 +1,4 @@
-# The service's own address, exactly as players' games are given it: their passes are made out to it.
+# The service's own address, exactly as on the page of your game's app and in the game: passes are made out to it.
 ADDRESS=https://scores.example.net
 
 # A network of your own. Without these, the players are Infinity's.

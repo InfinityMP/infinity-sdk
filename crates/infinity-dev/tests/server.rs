@@ -49,7 +49,7 @@ fn server(name: &str, address: &str) -> (Server, Lines) {
         key_file: folder(name).join("server.key"),
         identity: network().identity.clone(),
         beholder: network().beholder.clone(),
-        scores: network().scores.clone(),
+        records: network().records.clone(),
         own_accounts: name == "own",
         log: infinity::Log::new(move |l| to.lock().unwrap().push(l.into())),
     };

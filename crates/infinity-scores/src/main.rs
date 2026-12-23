@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const HELP: &str = "\
-Leaderboards for every game on the network.
+A records server for one game: its leaderboards, and its players' places on them.
 
   infinity-scores serve <boards.toml> <folder> <public address> [ip:port]
-      Runs the service. The folder holds its database and key. Players' passes are made out to the public address, which
-      a TLS proxy leads to ip:port (127.0.0.1:7320 unless you say otherwise).
+      Runs the service. The folder holds its database and key. The public address is the one on the page of the game's
+      app, and players' passes are made out to it. A TLS proxy leads it to ip:port (127.0.0.1:7320 unless you say
+      otherwise).
 
   infinity-scores check <boards.toml>             Says whether the boards can be read.
   infinity-scores export <account> <folder>       Everything kept of a player, as JSON.
@@ -57,24 +58,26 @@ fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), Stri
     let gone = infinity_scores::gone::identity(&identity);
     // The service knows its players as any game's server does.
     let players = Server::open(Config {
-        game: "scores".into(),
+        game: boards.game.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
         address: address.trim_end_matches('/').into(),
         key_file: PathBuf::from(folder).join("scores.key"),
         identity,
         beholder: set("INFINITY_BEHOLDER", infinity::BEHOLDER),
-        scores: address.into(),
+        records: address.trim_end_matches('/').into(),
         log: infinity::Log::new(|line| println!("{line}")),
         ..Config::default()
     })?;
-    let service = Service::new(boards, store, address, Box::new(move |pass, game| players.check_for(pass, game)));
+    let service = Service::new(boards, store, address, Box::new(move |pass| players.check(pass)));
+    let game = service.game().to_string();
     let run = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     run.block_on(async {
         let l = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("{bind}: {e}"))?;
-        println!("leaderboards of {address} on http://{bind}");
+        println!("records of {game}, {address}, on http://{bind}");
         tokio::spawn(service.clone().decide());
         tokio::spawn(service.clone().forget(gone));
-        axum::serve(l, service.router()).with_graceful_shutdown(stopped()).await.map_err(|e| e.to_string())
+        let app = service.router().into_make_service_with_connect_info::<std::net::SocketAddr>();
+        axum::serve(l, app).with_graceful_shutdown(stopped()).await.map_err(|e| e.to_string())
     })
 }
 

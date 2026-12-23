@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Leaderboards for every game on the network. The games' boards are written down in a file; a result comes from a
-//! room's players, a game's server, or a player who plays alone, and each board says whose word it takes.
+//! A ready-made records server for one game: its leaderboards, and its players' places on them, as `docs/records.md` has
+//! them. The boards are written down in a file; a result comes from a room's players, a game's server, or a player who
+//! plays alone, and each board says whose word it takes.
 //!
 //! - [`boards`]: what a board is, and which month or week it is;
 //! - [`matches`]: what the players of a match agree on. It is kept in memory: who played with whom is never written down;

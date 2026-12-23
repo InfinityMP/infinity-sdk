@@ -16,11 +16,14 @@ pub type Result<T> = rusqlite::Result<T>;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS players (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,            -- '': another player has the one we knew, so this one has a new one
+    at INTEGER NOT NULL,
     gone INTEGER                   -- since when there is no such account any more, as far as is known
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS players_by_name ON players (name COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS scores (
-    game TEXT NOT NULL, board TEXT NOT NULL,
+    board TEXT NOT NULL,
     period TEXT NOT NULL,          -- 'ever', '2026-12' or '2026-w52'
     id TEXT NOT NULL,
     score INTEGER NOT NULL,
@@ -28,9 +31,9 @@ CREATE TABLE IF NOT EXISTS scores (
     a INTEGER NOT NULL, b INTEGER NOT NULL, c INTEGER NOT NULL, d INTEGER NOT NULL,
     info BLOB NOT NULL,
     at INTEGER NOT NULL,           -- Unix seconds
-    PRIMARY KEY (game, board, period, id)
+    PRIMARY KEY (board, period, id)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS scores_by_rank ON scores (game, board, period, sorted, at, id);
+CREATE INDEX IF NOT EXISTS scores_by_rank ON scores (board, period, sorted, at, id);
 CREATE INDEX IF NOT EXISTS scores_of_player ON scores (id);
 CREATE TABLE IF NOT EXISTS counted (    -- the matches that counted, so that none does twice
     match TEXT PRIMARY KEY, at INTEGER NOT NULL
@@ -42,7 +45,6 @@ const REMEMBER: u64 = 30 * 86_400;
 /// A board at a time, as in [`crate::boards::Boards::find`].
 #[derive(Clone, Copy)]
 pub struct At<'a> {
-    pub game: &'a str,
     pub board: &'a str,
     pub period: &'a str,
 }
@@ -58,16 +60,24 @@ pub struct Row {
 }
 
 impl Row {
-    pub fn json(&self) -> Value {
-        json!({"place": self.place, "id": self.id, "name": self.name, "score": self.score.score,
-            "also": self.score.also, "info": B64.encode(&self.score.info), "at": self.at})
+    /// As `docs/records.md` has it, for the player with this account or for anybody. The account itself never goes out.
+    pub fn json(&self, me: Option<&str>) -> Value {
+        let mut v = json!({"place": self.place, "name": self.name, "value": self.score.score, "also": self.score.also,
+            "at": self.at});
+        if !self.score.info.is_empty() {
+            v["info"] = json!(B64.encode(&self.score.info));
+        }
+        if me == Some(self.id.as_str()) {
+            v["me"] = json!(true);
+        }
+        v
     }
 }
 
 pub struct Store(Connection);
 
 const COLUMNS: &str = "s.id, COALESCE(p.name, ''), s.score, s.a, s.b, s.c, s.d, s.info, s.at, s.sorted
-    FROM scores s LEFT JOIN players p ON p.id = s.id WHERE s.game = ?1 AND s.board = ?2 AND s.period = ?3";
+    FROM scores s LEFT JOIN players p ON p.id = s.id WHERE s.board = ?1 AND s.period = ?2";
 
 /// A row whose place is not known yet, and what it is sorted by.
 fn row(r: &Sql) -> Result<(i64, Row)> {
@@ -83,8 +93,8 @@ fn sorted(better: Better, score: i64) -> i64 {
 fn count(t: &Transaction, b: &Board, period: &str, who: &str, s: &Score, now: u64) -> Result<()> {
     let old: Option<Score> = t
         .query_row(
-            "SELECT score, a, b, c, d, info FROM scores WHERE game = ?1 AND board = ?2 AND period = ?3 AND id = ?4",
-            params![b.game, b.id, period, who],
+            "SELECT score, a, b, c, d, info FROM scores WHERE board = ?1 AND period = ?2 AND id = ?3",
+            params![b.id, period, who],
             |r| {
                 let also = [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?];
                 Ok(Score { score: r.get(0)?, also, info: r.get(5)? })
@@ -104,9 +114,9 @@ fn count(t: &Transaction, b: &Board, period: &str, who: &str, s: &Score, now: u6
     let [a1, a2, a3, a4] = new.also;
     let by = sorted(b.better, new.score);
     t.execute(
-        "INSERT OR REPLACE INTO scores (game, board, period, id, score, sorted, a, b, c, d, info, at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![b.game, b.id, period, who, new.score, by, a1, a2, a3, a4, new.info, now],
+        "INSERT OR REPLACE INTO scores (board, period, id, score, sorted, a, b, c, d, info, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![b.id, period, who, new.score, by, a1, a2, a3, a4, new.info, now],
     )?;
     Ok(())
 }
@@ -127,15 +137,23 @@ impl Store {
         Ok(Store(db))
     }
 
-    /// The gamertag of this account by now.
+    /// The gamertag of this account by now, as its pass says. Whoever had it before has another one. An account that nothing
+    /// is kept of stays unknown.
     pub fn named(&mut self, id: &str, name: &str, now: u64) -> Result<()> {
+        let t = self.0.transaction()?;
+        t.prepare_cached("UPDATE players SET name = '', at = ?3 WHERE name = ?2 COLLATE NOCASE AND id <> ?1")?
+            .execute(params![id, name, now])?;
+        t.prepare_cached("UPDATE players SET name = ?2, at = ?3 WHERE id = ?1 AND name <> ?2")?
+            .execute(params![id, name, now])?;
+        t.commit()
+    }
+
+    /// The account with this gamertag, and how it is written.
+    pub fn who_is(&self, name: &str) -> Result<Option<(String, String)>> {
         self.0
-            .prepare_cached(
-                "INSERT INTO players (id, name, at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (id) DO UPDATE SET name = ?2, at = ?3 WHERE name <> ?2",
-            )?
-            .execute(params![id, name, now])
-            .map(|_| ())
+            .prepare_cached("SELECT id, name FROM players WHERE name = ?1 COLLATE NOCASE AND name <> ''")?
+            .query_row([name], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
     }
 
     /// Writes down what counts of a match, on the board of every period it is kept for. False: this match counted
@@ -143,14 +161,15 @@ impl Store {
     pub fn count(&mut self, b: &Board, id: &str, lines: &Told, now: u64) -> Result<bool> {
         let t = self.0.transaction()?;
         t.execute("DELETE FROM counted WHERE at < ?1", [now.saturating_sub(REMEMBER)])?;
-        let key = format!("{}/{}/{id}", b.game, b.id);
+        let key = format!("{}/{id}", b.id);
         if t.execute("INSERT OR IGNORE INTO counted (match, at) VALUES (?1, ?2)", params![key, now])? == 0 {
             return Ok(false);
         }
         for (who, line) in lines {
-            // The name the others know them by, until the player comes here.
+            // The name the others know them by, until the player comes here. It takes nobody's away.
             t.execute(
-                "INSERT OR IGNORE INTO players (id, name, at) VALUES (?1, ?2, ?3)",
+                "INSERT OR IGNORE INTO players (id, name, at) SELECT ?1,
+                 CASE WHEN EXISTS (SELECT 1 FROM players WHERE name = ?2 COLLATE NOCASE) THEN '' ELSE ?2 END, ?3",
                 params![who, line.name, now],
             )?;
             for p in &b.periods {
@@ -163,16 +182,14 @@ impl Store {
 
     pub fn total(&self, at: At) -> Result<u32> {
         self.0
-            .prepare_cached("SELECT COUNT(*) FROM scores WHERE game = ?1 AND board = ?2 AND period = ?3")?
-            .query_row(params![at.game, at.board, at.period], |r| r.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM scores WHERE board = ?1 AND period = ?2")?
+            .query_row(params![at.board, at.period], |r| r.get(0))
     }
 
     fn better_than(&self, at: At, sorted: i64) -> Result<u32> {
         self.0
-            .prepare_cached(
-                "SELECT COUNT(*) FROM scores WHERE game = ?1 AND board = ?2 AND period = ?3 AND sorted < ?4",
-            )?
-            .query_row(params![at.game, at.board, at.period, sorted], |r| r.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM scores WHERE board = ?1 AND period = ?2 AND sorted < ?3")?
+            .query_row(params![at.board, at.period, sorted], |r| r.get(0))
     }
 
     /// Gives rows in their order the places they have, when `before` others are better than the first.
@@ -193,22 +210,21 @@ impl Store {
     /// `count` rows after the first `skip`.
     pub fn rows(&self, at: At, skip: u32, count: u32) -> Result<Vec<Row>> {
         let mut q =
-            self.0.prepare_cached(&format!("SELECT {COLUMNS} ORDER BY s.sorted, s.at, s.id LIMIT ?5 OFFSET ?4"))?;
-        let rows: Vec<_> =
-            q.query_map(params![at.game, at.board, at.period, skip, count], row)?.collect::<Result<_>>()?;
+            self.0.prepare_cached(&format!("SELECT {COLUMNS} ORDER BY s.sorted, s.at, s.id LIMIT ?4 OFFSET ?3"))?;
+        let rows: Vec<_> = q.query_map(params![at.board, at.period, skip, count], row)?.collect::<Result<_>>()?;
         let before = rows.first().map_or(Ok(0), |(sorted, _)| self.better_than(at, *sorted))?;
         Ok(Store::placed(rows, before, skip))
     }
 
     fn one(&self, at: At, id: &str) -> Result<Option<(i64, Row)>> {
-        let mut q = self.0.prepare_cached(&format!("SELECT {COLUMNS} AND s.id = ?4"))?;
-        q.query_row(params![at.game, at.board, at.period, id], row).optional()
+        let mut q = self.0.prepare_cached(&format!("SELECT {COLUMNS} AND s.id = ?3"))?;
+        q.query_row(params![at.board, at.period, id], row).optional()
     }
 
-    /// The place of this account. None: it is not on the board.
-    pub fn place(&self, at: At, id: &str) -> Result<Option<u32>> {
-        let Some((sorted, _)) = self.one(at, id)? else { return Ok(None) };
-        Ok(Some(self.better_than(at, sorted)? + 1))
+    /// The row of this account. None: it is not on the board.
+    pub fn row(&self, at: At, id: &str) -> Result<Option<Row>> {
+        let Some((sorted, r)) = self.one(at, id)? else { return Ok(None) };
+        Ok(Some(Row { place: self.better_than(at, sorted)? + 1, ..r }))
     }
 
     /// `count` rows with this account's in the middle. None: it is not on the board.
@@ -217,10 +233,9 @@ impl Store {
         let before: u32 = self
             .0
             .prepare_cached(
-                "SELECT COUNT(*) FROM scores WHERE game = ?1 AND board = ?2 AND period = ?3
-                 AND (sorted, at, id) < (?4, ?5, ?6)",
+                "SELECT COUNT(*) FROM scores WHERE board = ?1 AND period = ?2 AND (sorted, at, id) < (?3, ?4, ?5)",
             )?
-            .query_row(params![at.game, at.board, at.period, sorted, me.at, id], |r| r.get(0))?;
+            .query_row(params![at.board, at.period, sorted, me.at, id], |r| r.get(0))?;
         // At the end of the board, more of those before.
         let last = self.total(at)?.saturating_sub(count);
         self.rows(at, before.saturating_sub(count / 2).min(last), count).map(Some)
@@ -249,14 +264,12 @@ impl Store {
     pub fn export(&self, id: &str) -> Result<Option<Value>> {
         let name: Option<String> =
             self.0.query_row("SELECT name FROM players WHERE id = ?1", [id], |r| r.get(0)).optional()?;
-        let mut q =
-            self.0.prepare("SELECT game, board, period, score, a, b, c, d, info, at FROM scores WHERE id = ?1")?;
+        let mut q = self.0.prepare("SELECT board, period, score, a, b, c, d, info, at FROM scores WHERE id = ?1")?;
         let one = |r: &Sql| {
-            let info: Vec<u8> = r.get(8)?;
-            Ok(json!({"game": r.get::<_, String>(0)?, "board": r.get::<_, String>(1)?,
-                "period": r.get::<_, String>(2)?, "score": r.get::<_, i64>(3)?,
-                "also": [r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?],
-                "info": B64.encode(info), "at": r.get::<_, u64>(9)?}))
+            let info: Vec<u8> = r.get(7)?;
+            Ok(json!({"board": r.get::<_, String>(0)?, "period": r.get::<_, String>(1)?, "value": r.get::<_, i64>(2)?,
+                "also": [r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?],
+                "info": B64.encode(info), "at": r.get::<_, u64>(8)?}))
         };
         let scores = q.query_map([id], one)?.collect::<Result<Vec<_>>>()?;
         Ok(name.map(|name| json!({"id": id, "name": name, "scores": scores})))
@@ -313,8 +326,8 @@ mod tests {
     const MONTH: u64 = 31 * 86_400;
 
     fn board(more: &str) -> Board {
-        let text = format!("[[board]]\ngame = \"g\"\nid = \"b\"\nword = \"players\"\n{more}");
-        Boards::read(&text).unwrap().get("g", "b").unwrap().clone()
+        let text = format!("game = \"g\"\n[[board]]\nid = \"b\"\nword = \"players\"\n{more}");
+        Boards::read(&text).unwrap().get("b").unwrap().clone()
     }
 
     fn lines(all: &[(&str, i64, i64)]) -> Told {
@@ -325,7 +338,7 @@ mod tests {
     }
 
     fn at(period: &str) -> At<'_> {
-        At { game: "g", board: "b", period }
+        At { board: "b", period }
     }
 
     fn short(rows: &[Row]) -> Vec<(u32, &str, i64)> {
@@ -347,12 +360,13 @@ mod tests {
         );
         // From the middle of those who share a place.
         assert_eq!(short(&s.rows(at("ever"), 2, 2).unwrap()), [(2, "ANN", 10), (4, "DAN", 1)]);
-        assert_eq!(s.place(at("ever"), "ann").unwrap(), Some(2));
+        let place = |s: &Store, who: &str| s.row(at("ever"), who).unwrap().map(|r| r.place);
+        assert_eq!((place(&s, "ann"), place(&s, "nobody")), (Some(2), None));
         // The next month begins with nothing.
         s.count(&b, "3", &lines(&[("dan", 5, 0)]), NOW + MONTH).unwrap();
         assert_eq!(short(&s.rows(at("2027-01"), 0, 10).unwrap()), [(1, "DAN", 5)]);
         assert_eq!((s.total(at("2026-12")).unwrap(), s.total(at("ever")).unwrap()), (4, 4));
-        assert_eq!(s.place(at("ever"), "dan").unwrap(), Some(4));
+        assert_eq!(place(&s, "dan"), Some(4));
     }
 
     #[test]
@@ -402,8 +416,30 @@ mod tests {
         s.named("ann", "Ann_2", NOW).unwrap();
         s.count(&b, "2", &lines(&[("ann", 2, 0)]), NOW).unwrap();
         assert_eq!(short(&s.rows(at("ever"), 0, 1).unwrap()), [(1, "Ann_2", 2)], "not what the others call them");
-        assert_eq!(s.export("ann").unwrap().unwrap()["scores"][0]["score"], 2);
+        assert_eq!(s.export("ann").unwrap().unwrap()["scores"][0]["value"], 2);
         assert!(s.delete("ann").unwrap() && !s.delete("ann").unwrap() && s.export("ann").unwrap().is_none());
         assert_eq!(s.total(at("ever")).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_gamertag_is_one_player_s_at_a_time() {
+        let (mut s, b) = (Store::in_memory().unwrap(), board(""));
+        s.count(&b, "1", &lines(&[("ann", 9, 0), ("bob", 5, 0)]), NOW).unwrap();
+        let who = |s: &Store, name: &str| s.who_is(name).unwrap();
+        assert_eq!(who(&s, "aNN"), Some(("ann".into(), "ANN".into())));
+        // Somebody new is said to be Ann. That alone takes nothing from her.
+        let new: Told =
+            [("eve".to_string(), Line { name: "Ann".into(), score: Score { score: 7, ..Score::default() } })].into();
+        s.count(&b, "2", &new, NOW).unwrap();
+        assert_eq!(short(&s.rows(at("ever"), 0, 9).unwrap()), [(1, "ANN", 9), (2, "", 7), (3, "BOB", 5)]);
+        // Her pass says so: then the first one has another name by now, until her pass says which.
+        s.named("eve", "Ann", NOW).unwrap();
+        assert_eq!(short(&s.rows(at("ever"), 0, 2).unwrap()), [(1, "", 9), (2, "Ann", 7)]);
+        assert_eq!((who(&s, "ann"), who(&s, "")), (Some(("eve".into(), "Ann".into())), None));
+        s.named("ann", "Annie", NOW).unwrap();
+        assert_eq!(who(&s, "annie"), Some(("ann".into(), "Annie".into())));
+        // Who only looks is not written down.
+        s.named("dan", "Dan", NOW).unwrap();
+        assert_eq!((who(&s, "dan"), s.players().unwrap().len()), (None, 3));
     }
 }
