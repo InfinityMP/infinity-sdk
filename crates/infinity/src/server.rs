@@ -6,6 +6,7 @@
 //! the keys, the question who may no longer play, and the listing. The keys are kept beside the server's own key, so a
 //! server that starts while the network is down lets players in too.
 
+use crate::flood::Flood;
 use crate::http::{Http, Method, QUICK};
 use crate::listing::DATA;
 use crate::own::{self, Accounts, No};
@@ -13,7 +14,7 @@ use crate::scores::{LINES, Line, board_ok, once};
 use crate::token::{Bad, Keyring, Player};
 use crate::{Log, base, canonical, clean, code};
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64;
+use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD};
 use beholder_proto::{
     Announce, Withdraw, default_version_ok, listing_id, meta_ok, public_key_b64, region_ok, sign, valid_endpoint,
 };
@@ -48,6 +49,9 @@ const PACE: Pace = Pace {
 /// The most passes in one question, and questions at a time: the network takes 30 a minute.
 const PASSES: usize = 32;
 const QUESTIONS: usize = 12;
+/// The most players whose friends are asked for in a row, and the most friends of one.
+const ASKED: usize = 16;
+const FRIENDS: usize = 500;
 /// Passes made before the network said no to a player are worth nothing. None is good for longer than this.
 const REMEMBER: u64 = 24 * 3600;
 const GOODBYE: Duration = Duration::from_secs(2);
@@ -88,6 +92,12 @@ struct Seated {
     pass: String,
     /// When the network was last asked about them.
     asked: Option<Instant>,
+    /// Proves who they are for as long as they are here.
+    ticket: String,
+    /// The accounts of their friends, and when the network said so.
+    friends: Option<(Instant, Vec<String>)>,
+    /// The friends are to be asked for with this pass.
+    ask: bool,
 }
 
 /// A match's result on its way to the leaderboards.
@@ -99,6 +109,8 @@ struct Reported {
 #[derive(Default)]
 struct State {
     seated: HashMap<String, Seated>,
+    /// Whose a ticket is, by account.
+    tickets: HashMap<String, String>,
     /// Those whose passes were good, by account: results name them.
     names: HashMap<String, String>,
     results: VecDeque<Reported>,
@@ -113,6 +125,26 @@ struct State {
     stop: bool,
 }
 
+impl State {
+    fn sit(&mut self, player: Player, pass: String) {
+        let before = self.seated.remove(&player.id);
+        // One who comes in again keeps the ticket, which another part of their game may have.
+        let (ticket, friends) = match before {
+            Some(b) => (b.ticket, b.friends),
+            None => (URL_SAFE_NO_PAD.encode(crate::line::random::<24>()), None),
+        };
+        self.tickets.insert(ticket.clone(), player.id.clone());
+        let ask = !player.own();
+        self.seated.insert(player.id.clone(), Seated { player, pass, asked: None, ticket, friends, ask });
+    }
+
+    fn rise(&mut self, id: &str) -> Option<Player> {
+        let s = self.seated.remove(id)?;
+        self.tickets.remove(&s.ticket);
+        Some(s.player)
+    }
+}
+
 struct Shared {
     config: Config,
     pace: Pace,
@@ -120,6 +152,7 @@ struct Shared {
     ring: Mutex<Keyring>,
     /// The server's own accounts, when it keeps any.
     own: Option<Mutex<Accounts>>,
+    flood: Mutex<Flood>,
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -240,14 +273,40 @@ impl Shared {
                 let Some((_, id, pass)) = g["index"].as_u64().and_then(|n| some.get(n as usize)) else { continue };
                 // Not one who left, or came in anew, while we asked.
                 if s.seated.get(id).is_some_and(|p| p.pass == *pass)
-                    && let Some(p) = s.seated.remove(id)
+                    && let Some(p) = s.rise(id)
                 {
                     let reason = clean(g["reason"].as_str().unwrap_or("no reason"), 40);
-                    self.config.log.line(&format!("{} may no longer play: {reason}", p.player.name));
+                    self.config.log.line(&format!("{} may no longer play: {reason}", p.name));
                     let now = unix();
                     s.refused.retain(|_, at| *at + REMEMBER > now);
                     s.refused.insert(id.clone(), now);
-                    s.gone.push_back(p.player);
+                    s.gone.push_back(p);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks who the friends are of those who came in since the last time.
+    fn ask_friends(&self, http: &Http) -> Result<(), String> {
+        let s = self.lock();
+        let new = s.seated.values().filter(|p| p.ask).take(ASKED);
+        let new: Vec<_> = new.map(|p| (p.player.id.clone(), p.pass.clone())).collect();
+        drop(s);
+        let url = format!("{}/identity/v1/friends/names", base(&self.config.identity));
+        for (id, pass) in new {
+            let r = http.send(Method::Get, &url, &[("Authorization", &format!("Bearer {pass}"))], None, QUICK)?;
+            if r.status == 429 || r.status >= 500 {
+                return Err(r.why());
+            }
+            let all = r.body["friendAccounts"].as_array().map_or(&[][..], Vec::as_slice);
+            let all = all.iter().take(FRIENDS).filter_map(|f| Some(clean(f["uid"].as_str()?, 63))).collect();
+            // Not for one who came in anew while we asked: their new pass is asked with next.
+            if let Some(p) = self.lock().seated.get_mut(&id).filter(|p| p.pass == pass) {
+                p.ask = false;
+                // A pass that ran out before the network answered says nothing.
+                if r.ok() {
+                    p.friends = Some((Instant::now(), all));
                 }
             }
         }
@@ -320,21 +379,24 @@ impl Shared {
         let now = Instant::now();
         let mut keys = Work { due: now, what: "the network's keys", ..Work::default() };
         let mut seats = Work { due: now, what: "the question who may still play", ..Work::default() };
+        let mut friends = Work { due: now, what: "the question who is friends", ..Work::default() };
         let mut list = Work { due: now, what: "the listing", ..Work::default() };
         let mut results = Work { due: now, what: "the results for the leaderboards", ..Work::default() };
         let mut listed = false;
         let Pace { every, soon, keys: refresh, again } = self.pace;
         loop {
-            let (shown, seated, reported) = {
+            let (shown, seated, new, reported) = {
                 let s = self.lock();
                 if s.stop {
                     break;
                 }
                 // What changed is told soon; nobody to ask about, and nothing to list, is no work.
                 let missed = self.ring().missed;
+                let new = s.seated.values().any(|p| p.ask);
                 let next = [
                     if missed { keys.due.min(keys.done + every) } else { keys.due },
                     if s.seated.is_empty() { keys.due } else { seats.due },
+                    if new { friends.due } else { keys.due },
                     if s.results.is_empty() { keys.due } else { results.due },
                     match (&s.shown, s.changed) {
                         (None, _) => keys.due,
@@ -347,15 +409,15 @@ impl Shared {
                 if missed && now >= next[0] {
                     keys.due = now;
                 }
-                if s.shown.is_some() && now >= next[3] {
+                if s.shown.is_some() && now >= next[4] {
                     list.due = now;
                 }
-                let wait = next.iter().min().expect("four").saturating_duration_since(now);
+                let wait = next.iter().min().expect("five").saturating_duration_since(now);
                 if !wait.is_zero() {
                     let _ = self.wake.wait_timeout(s, wait);
                     continue;
                 }
-                (s.shown.clone(), !s.seated.is_empty(), !s.results.is_empty())
+                (s.shown.clone(), !s.seated.is_empty(), new, !s.results.is_empty())
             };
             let log = &self.config.log;
             if Instant::now() >= keys.due {
@@ -365,6 +427,10 @@ impl Shared {
             if seated && Instant::now() >= seats.due {
                 let r = self.check_seated(&http);
                 seats.did(r, every, again, log);
+            }
+            if new && Instant::now() >= friends.due {
+                let r = self.ask_friends(&http);
+                friends.did(r, Duration::ZERO, again, log);
             }
             if reported && Instant::now() >= results.due {
                 let r = self.send_results(&http);
@@ -462,6 +528,7 @@ impl Server {
             config,
             pace,
             key,
+            flood: Mutex::default(),
             state: Mutex::default(),
             wake: Condvar::new(),
         });
@@ -518,8 +585,8 @@ impl Server {
             return e;
         }
         let mut s = self.shared.lock();
-        if let Some(p) = s.seated.remove(id) {
-            s.gone.push_back(p.player);
+        if let Some(p) = s.rise(id) {
+            s.gone.push_back(p);
         }
         code::OK
     }
@@ -557,16 +624,46 @@ impl Server {
             false => self.shared.ring().signed(pass, &self.shared.config.address).ok(),
         };
         let Some(player) = player else { return code::REFUSED };
-        self.shared.lock().seated.insert(player.id.clone(), Seated { player, pass: pass.into(), asked: None });
+        self.shared.lock().sit(player, pass.into());
         self.shared.wake.notify_all();
         code::OK
     }
 
     pub fn left(&self, id: &str) -> i32 {
-        match self.shared.lock().seated.remove(id) {
+        match self.shared.lock().rise(id) {
             Some(_) => code::OK,
             None => code::GONE,
         }
+    }
+
+    /// A short text that proves who this player is while they are here, also when their pass is long out of date.
+    pub fn ticket(&self, id: &str) -> Option<String> {
+        self.shared.lock().seated.get(id).map(|p| p.ticket.clone())
+    }
+
+    /// Who brings this ticket, if they are still here.
+    pub fn ticket_check(&self, ticket: &str) -> Option<Player> {
+        let s = self.shared.lock();
+        s.tickets.get(ticket).and_then(|id| s.seated.get(id)).map(|p| p.player.clone())
+    }
+
+    /// Those who play here and are friends of this one, who has to be here too. Of two lists, the one that came later is
+    /// believed: a friendship may have ended.
+    pub fn friends(&self, id: &str) -> Option<Vec<Player>> {
+        let s = self.shared.lock();
+        let me = s.seated.get(id)?;
+        let has = |p: &Seated, id: &str| p.friends.as_ref().map(|(at, all)| (*at, all.iter().any(|f| f == id)));
+        let friend = |p: &&Seated| [has(me, &p.player.id), has(p, id)].into_iter().flatten().max().is_some_and(|l| l.1);
+        let mut all: Vec<Player> = s.seated.values().filter(friend).map(|p| p.player.clone()).collect();
+        all.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Some(all)
+    }
+
+    /// Whether `who` (an address or anything else that names them) may do `what` once more: `burst` times at once, and
+    /// then `per_minute` a minute.
+    pub fn allow(&self, what: &str, who: &str, burst: u32, per_minute: u32) -> bool {
+        let mut flood = self.shared.flood.lock().unwrap_or_else(|e| e.into_inner());
+        flood.allow(what, who, burst, per_minute, Instant::now())
     }
 
     /// The next player who may no longer play.

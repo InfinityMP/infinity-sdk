@@ -167,6 +167,66 @@ pub unsafe extern "C" fn infinity_gone(server: *const Server, out: *mut Infinity
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_server_friends(
+    server: *const Server,
+    id: *const c_char,
+    out: *mut InfinityPlayer,
+    cap: u32,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(id) = read(id) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| match s.friends(id) {
+            Some(all) => give_all(out, cap, all.iter().map(player).collect()),
+            None => code::GONE,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_ticket(server: *const Server, id: *const c_char, out: *mut c_char) -> c_int {
+    // SAFETY: passed on; there is room for 33.
+    unsafe {
+        let Some(id) = read(id).filter(|_| !out.is_null()) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| match s.ticket(id) {
+            Some(t) => copy(&[t.as_bytes(), &[0]].concat(), out.cast(), 33).map_or(code::ARGUMENT, |_| code::OK),
+            None => code::GONE,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_ticket_check(
+    server: *const Server,
+    ticket: *const c_char,
+    out: *mut InfinityPlayer,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(ticket) = read(ticket) else { return code::ARGUMENT };
+        with(server, code::ARGUMENT, |s| match s.ticket_check(ticket) {
+            Some(p) => give_one(out, || player(&p)),
+            None => code::REFUSED,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_allow(
+    server: *const Server,
+    what: *const c_char,
+    who: *const c_char,
+    burst: u32,
+    per_minute: u32,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let (Some(what), Some(who)) = (read(what), read(who)) else { return 0 };
+        with(server, 0, |s| s.allow(what, who, burst, per_minute).into())
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn infinity_own_reset(server: *const Server, id: *const c_char) -> c_int {
     // SAFETY: passed on.
     unsafe {
@@ -264,6 +324,10 @@ mod tests {
             assert_eq!(infinity_check(none, c"x".as_ptr(), std::ptr::null_mut()), code::ARGUMENT);
             assert_eq!(infinity_entered(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_gone(none, std::ptr::null_mut()), 0);
+            assert_eq!(infinity_server_friends(none, c"x".as_ptr(), std::ptr::null_mut(), 0), code::ARGUMENT);
+            assert_eq!(infinity_ticket(none, c"x".as_ptr(), std::ptr::null_mut()), code::ARGUMENT);
+            assert_eq!(infinity_ticket_check(none, std::ptr::null(), std::ptr::null_mut()), code::ARGUMENT);
+            assert_eq!(infinity_allow(none, c"join".as_ptr(), c"x".as_ptr(), 1, 1), 0);
             assert_eq!(infinity_own_reset(none, c"own-1".as_ptr()), code::ARGUMENT);
             assert_eq!(infinity_own_remove(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_announce(none, std::ptr::null()), code::ARGUMENT);

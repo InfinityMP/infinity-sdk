@@ -6,11 +6,13 @@
 //! - [`signin`], [`social`], [`scores`]: a sign-in from inside the game; friends and invitations; leaderboards.
 //! - [`ffi`]: the C functions.
 //! - [`line`]: the encrypted line between two players; [`token`]: the passes that prove who they are.
-//! - [`server`]: the other side: a game's own server; [`own`]: the accounts it may keep itself.
+//! - [`server`]: the other side: a game's own server; [`own`]: the accounts it may keep itself; [`flood`]: how
+//!   often somebody may do something.
 //! - [`listing`], [`account`], [`session`], [`http`]: the list, the shared sign-in, and how the services are asked.
 
 pub mod account;
 pub mod ffi;
+pub mod flood;
 pub mod http;
 pub mod line;
 pub mod listing;

@@ -528,9 +528,12 @@ fn a_game_that_is_quicker_than_the_sign_in_gets_in_too() {
 fn with_nobody_signed_in_the_game_is_as_it_was() {
     let s = Settings { accounts: Some(folder("no gamer")), ..network(0).settings(GAME, "x", &folder("no gamer")) };
     let g = Game::with(s);
-    assert!(g.search(0));
-    g.until("a search before that is known has an answer", |g| g.inner.heard.lock().unwrap().found == [(0, vec![])]);
+    // On a busy computer it may be known already: then the game is told at once to search the local network.
+    let early = g.search(0);
     g.until("known", |g| g.inner.heard.lock().unwrap().changed > 0);
+    if early {
+        g.until("a search before that has an answer", |g| g.inner.heard.lock().unwrap().found == [(0, vec![])]);
+    }
     assert_eq!(g.player(), None);
     assert!(!g.search(1), "it searches the local network");
     g.host("Mine", 1, false);

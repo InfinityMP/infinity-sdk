@@ -199,8 +199,9 @@ fn one_who_may_no_longer_play_is_told_and_does_not_come_back() {
     // (each question's answer is in the log before the next one is asked)
     until("three questions", || questions() >= 3);
     assert_eq!(s.gone(), None, "nobody leaves because the network does not answer");
-    assert!(lines().contains("the question who may still play: DOWN: for a while"), "{}", lines());
-    assert_eq!(lines().matches("DOWN").count(), 1, "said once: {}", lines());
+    for what in ["the question who may still play", "the question who is friends"] {
+        assert_eq!(lines().matches(&format!("{what}: DOWN: for a while")).count(), 1, "said once: {}", lines());
+    }
     banned.store(true, SeqCst);
     until("Bob is gone", || !s.shared.lock().gone.is_empty());
     assert_eq!(s.gone().map(|p| (p.name, p.id)), Some(("Bob".into(), "uid-Bob".into())));
@@ -237,8 +238,7 @@ fn a_full_server_asks_about_everybody() {
     let players = PASSES * QUESTIONS + 5;
     let mut state = s.shared.lock();
     for n in 0..players {
-        let player = Player { name: "x".into(), id: format!("{n}"), since: 0, until: 0 };
-        state.seated.insert(format!("{n}"), Seated { player, pass: format!("pass-{n}"), asked: None });
+        state.sit(Player { name: "x".into(), id: format!("{n}"), since: 0, until: 0 }, format!("pass-{n}"));
     }
     drop(state);
     s.shared.wake.notify_all();
@@ -250,6 +250,76 @@ fn a_full_server_asks_about_everybody() {
         all.into_iter().flatten().collect::<std::collections::HashSet<_>>().len()
     };
     until("everybody", || asked() == players);
+}
+
+#[test]
+fn friends_who_play_here_are_known() {
+    let f = Folder::new("friends");
+    let of = |name: &str, at| pass_of(&network_key(), name, AT, at);
+    // Ann's friends are Bob and Eve; Bob ends it before he comes in again. Cid's pass ran out on the way.
+    let (ann, bob, bob2) = (of("Ann", 5000), of("Bob", 5000), of("Bob", 5001));
+    let friends = move |s: &Seen| {
+        let list = |ids: &[&str]| {
+            let all: Vec<Value> = ids.iter().map(|id| json!({"name": "x", "uid": id})).collect();
+            (200, json!({"friendAccounts": all}), "")
+        };
+        let has = |pass: &str| s.head.contains(&format!("Bearer {pass}"));
+        match () {
+            _ if has(&ann) => list(&["uid-Bob", "uid-Eve"]),
+            _ if has(&bob) => list(&["uid-Ann"]),
+            _ if has(&bob2) => list(&[]),
+            _ => (401, json!({"error": {"code": "TOKEN_INVALID", "message": "late"}}), ""),
+        }
+    };
+    let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
+        "GET /identity/v1/keys" => (200, keys("k1"), ""),
+        "GET /identity/v1/friends/names" => friends(s),
+        _ => (200, json!({"gone": [], "unread": []}), ""),
+    }));
+    let s = server(f.config(&url));
+    let names = |id: &str| s.friends(id).map(|l| l.into_iter().map(|p| p.name).collect::<Vec<_>>());
+    let answered = || !s.shared.lock().seated.values().any(|p| p.ask);
+    assert_eq!(names("uid-Ann"), None, "she is not here");
+    for name in ["Ann", "Cid"] {
+        assert_eq!(s.entered(&of(name, 5000)), code::OK);
+    }
+    until("her friends", answered);
+    assert_eq!(names("uid-Ann"), Some(vec![]), "none of them plays here");
+    assert_eq!(s.entered(&of("Bob", 5000)), code::OK);
+    assert_eq!(names("uid-Ann"), Some(vec!["Bob".into()]), "at once: her list says so");
+    until("his friends", answered);
+    assert_eq!((names("uid-Bob"), names("uid-Cid")), (Some(vec!["Ann".into()]), Some(vec![])));
+    assert_eq!(s.entered(&of("Bob", 5001)), code::OK);
+    until("his new list", answered);
+    assert_eq!((names("uid-Ann"), names("uid-Bob")), (Some(vec![]), Some(vec![])), "the later list is believed");
+    let asked = || seen.lock().unwrap().iter().filter(|x| x.line.ends_with("/friends/names")).count();
+    std::thread::sleep(FAST.every * 3);
+    assert_eq!(asked(), 4, "once for each who came in");
+}
+
+#[test]
+fn a_ticket_is_good_while_its_player_is_here() {
+    let f = Folder::new("ticket");
+    let (url, _) = serve(Arc::new(|s| match s.line.as_str() {
+        "GET /identity/v1/keys" => (200, keys("k1"), ""),
+        _ => (200, json!({"gone": [], "unread": []}), ""),
+    }));
+    let s = server(f.config(&url));
+    let enter = |name: &str, at| assert_eq!(s.entered(&pass_of(&network_key(), name, AT, at)), code::OK);
+    assert_eq!(s.ticket("uid-Ann"), None);
+    enter("Ann", 5000);
+    enter("Bob", 5000);
+    let (ann, bob) = (s.ticket("uid-Ann").unwrap(), s.ticket("uid-Bob").unwrap());
+    assert!(ann != bob && ann.len() == 32);
+    assert_eq!(s.ticket_check(&ann).unwrap().id, "uid-Ann", "her pass is long out of date");
+    enter("Ann", 5001);
+    assert_eq!(s.ticket("uid-Ann").as_ref(), Some(&ann), "she came in again");
+    assert_eq!(s.left("uid-Ann"), code::OK);
+    assert_eq!((s.ticket_check(&ann), s.ticket_check(""), s.ticket_check("nonsense")), (None, None, None));
+    enter("Ann", 5002);
+    assert!(s.ticket_check(&ann).is_none() && s.ticket("uid-Ann").unwrap() != ann, "another visit, another ticket");
+    assert_eq!(s.ticket_check(&bob).unwrap().name, "Bob");
+    assert_eq!(s.shared.lock().tickets.len(), 2);
 }
 
 #[test]

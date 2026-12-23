@@ -22,7 +22,7 @@ fn network() -> &'static Network {
     static ONE: OnceLock<(tokio::runtime::Runtime, Network)> = OnceLock::new();
     let start = || {
         let run = tokio::runtime::Runtime::new().unwrap();
-        let players = ["Ann", "Bob", "Cid"].map(String::from);
+        let players = ["Ann", "Bob", "Cid", "Eve", "Fay", "Gil"].map(String::from);
         let folder = folder("network");
         let network = run.block_on(Network::start(GAME, Lists::Servers, &players, &folder, Ports::default())).unwrap();
         (run, network)
@@ -105,6 +105,29 @@ fn a_player_comes_in_until_they_are_banned() {
     assert_eq!(s.check(&p), Err(code::REFUSED));
     let log = log.lock().unwrap().join("\n");
     assert!(log.contains("Ann may no longer play: BANNED") && !log.contains("nplnid1"), "{log}");
+}
+
+#[test]
+fn a_server_knows_which_of_its_players_are_friends() {
+    let ((s, _), [eve, fay, gil]) = (server("friends", AT), ["Eve", "Fay", "Gil"].map(player));
+    assert!(network().befriend("Eve", "Fay") && network().befriend("Eve", "Gil"));
+    let enter = |inf: &Infinity| {
+        let p = pass(inf, AT);
+        until("the keys", || s.check(&p).ok());
+        assert_eq!(s.entered(&p), code::OK);
+        inf.me().id
+    };
+    let friends = |id: &str| s.friends(id).unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>();
+    let eve = enter(&eve);
+    let fay = enter(&fay);
+    until("the network's word", || (friends(&eve) == ["Fay"] && friends(&fay) == ["Eve"]).then_some(()));
+    let gil = enter(&gil);
+    until("the network's word", || (friends(&gil) == ["Eve"]).then_some(()));
+    assert_eq!((friends(&eve), friends(&fay)), (vec!["Fay".into(), "Gil".into()], vec!["Eve".into()]));
+    let ticket = s.ticket(&eve).unwrap();
+    assert_eq!(s.ticket_check(&ticket).unwrap().name, "Eve");
+    assert_eq!(s.left(&eve), code::OK);
+    assert!(friends(&fay).is_empty() && s.ticket_check(&ticket).is_none());
 }
 
 #[test]

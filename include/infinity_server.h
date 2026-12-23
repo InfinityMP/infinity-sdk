@@ -75,6 +75,25 @@ INFINITY_API int infinity_left(InfinityServer *server, const char *id);
  * once, it is not believed. */
 INFINITY_API int infinity_gone(InfinityServer *server, InfinityPlayer *out);
 
+/* Which of those who play here (infinity_entered) are friends of this one: how many, and the first cap of them in out.
+ * Friends who play elsewhere are not told: that is not this server's business. Ask when you need it. It is known a moment
+ * after somebody came in, and is as the network said then. INFINITY_E_GONE: this one does not play here. */
+INFINITY_API int infinity_server_friends(InfinityServer *server, const char *id, InfinityPlayer *out, uint32_t cap);
+
+/* For a protocol that asks who somebody is again and again: a pass is long, and good for ten minutes. A ticket is 32
+ * letters, digits, dashes and underscores, for a player who is here. Give it to their game. It is good until infinity_left
+ * or infinity_gone takes them out, or the server stops, and is the same however often you ask. INFINITY_E_GONE: this one
+ * does not play here. */
+INFINITY_API int infinity_ticket(InfinityServer *server, const char *id, char out[33]);
+/* Who brings this ticket: INFINITY_OK, or INFINITY_E_REFUSED. */
+INFINITY_API int infinity_ticket_check(InfinityServer *server, const char *ticket, InfinityPlayer *out);
+
+/* Whether somebody may do something once more, against floods: 1, and it counts, or 0: not now. They may burst times at
+ * once, and then per_minute times a minute. what: "join". who: their IP address, with a port or without, or whatever
+ * else names them. All the IPv6 addresses of one home are one. */
+INFINITY_API int infinity_allow(InfinityServer *server, const char *what, const char *who, uint32_t burst,
+                                uint32_t per_minute);
+
 /* Lists the server, or changes what the list says: call it as often as you like. Renewed by itself until
  * infinity_server_close. INFINITY_E_ARGUMENT: no name, a region that is not letters, digits and dashes, details that
  * are not as below, or an address that is not public, which the list does not take. */

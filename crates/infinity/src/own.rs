@@ -9,6 +9,7 @@
 //! a quarter of an hour wrong.
 
 use crate::account::{Secret, name_ok};
+use crate::flood::Left;
 use crate::token::Player;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -106,23 +107,6 @@ struct Kept {
     id: String,
     /// None: its keeper let the player choose a new PIN. The next one who makes an account of this name has it.
     key: Option<[u8; 32]>,
-}
-
-/// So much is left, as of then.
-struct Left(f64, Instant);
-
-impl Left {
-    /// What is left by now.
-    fn now(&self, most: f64, every: Duration, now: Instant) -> f64 {
-        (self.0 + now.duration_since(self.1).as_secs_f64() / every.as_secs_f64()).min(most)
-    }
-
-    fn take(&mut self, most: f64, every: Duration, now: Instant) -> bool {
-        let left = self.now(most, every, now);
-        let may = left >= 1.0;
-        *self = Left(if may { left - 1.0 } else { left }, now);
-        may
-    }
 }
 
 /// The accounts a server keeps: one line for each thing that happened, in a file that only grows.

@@ -88,6 +88,15 @@ beholder-v2\nresult\n<game>\n<board>\n<body>
 It answers `{"state":"counts"}`. After a 429 or a 5xx, wait and send it again with a new `issuedAt` and signature. Any other
 error stays: `{"error":{"code"}}` says why.
 
+## 5. Know which of your players are friends
+
+`GET IDENTITY/identity/v1/friends/names` with the header `Authorization: Bearer <pass>`, soon after the player came in: the
+pass has to be in date. The answer has their friends in `friendAccounts`: `[{"name","uid"}]`. Use only those who play on
+your server too, and forget the rest: where else somebody has friends is not your server's business. Ask again when a
+player brings a newer pass, and believe the later of two players' lists.
+
+After a 429 or a 5xx, ask again later. After any other error, go on without.
+
 ## Accounts of your server's own
 
 They are optional, and nothing of the network's: a server in another language can keep them any way it likes. The SDK's
