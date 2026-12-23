@@ -64,8 +64,8 @@ fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), Stri
         identity,
         beholder: set("INFINITY_BEHOLDER", infinity::BEHOLDER),
         scores: address.into(),
-        own_accounts: false,
         log: infinity::Log::new(|line| println!("{line}")),
+        ..Config::default()
     })?;
     let service = Service::new(boards, store, address, Box::new(move |pass, game| players.check_for(pass, game)));
     let run = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;

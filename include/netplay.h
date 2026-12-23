@@ -135,6 +135,10 @@ typedef struct NetplayGame {
     /* What became of the player's line in a result the game reported for this board: counts 1, or 0 when it does not,
      * since the other players' games said something else. It can take a minute or two. */
     void (*counted)(void *ctx, const char *board, int counts);
+
+    /* What networks gave this game to be known by, with a space between them, or NULL. None is a secret. A provider takes
+     * its own network's and leaves the rest. */
+    const char *keys;
 } NetplayGame;
 
 enum {                     /* what NetplayProvider.inbound did with a datagram */

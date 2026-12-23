@@ -173,6 +173,7 @@ impl Game {
             join_server: Some(join_server),
             scores_found: Some(scores_found),
             counted: Some(counted),
+            keys: std::ptr::null(),
         };
         let net = infinity_netplay::provider(table, settings, |url| PAGES.lock().unwrap().push(url.into())).unwrap();
         Game { inner, net }
@@ -611,15 +612,25 @@ fn a_server_gets_a_pass() {
 
 #[test]
 fn only_a_good_table_is_served() {
+    let data = CString::new(folder("a good table").to_str().unwrap()).unwrap();
     let bad = |change: fn(&mut NetplayGame)| {
         let mut t: NetplayGame = empty(|t: &mut NetplayGame| {
             (t.size, t.version) = (size_of::<NetplayGame>() as u32, VERSION);
-            (t.id, t.build) = (c"testgame".as_ptr(), c"1.0.0".as_ptr());
+            (t.id, t.build, t.data_folder) = (c"testgame".as_ptr(), c"1.0.0".as_ptr(), data.as_ptr());
         });
         change(&mut t);
         unsafe { infinity_netplay::netplay_provider(&t) }.is_null()
     };
     assert!(bad(|t| t.size = 16) && bad(|t| t.version = 2) && bad(|t| t.id = std::ptr::null()));
     assert!(bad(|t| t.id = c"Test Game".as_ptr()) && bad(|t| t.build = c"1/2".as_ptr()));
+    assert!(bad(|t| t.keys = c"other_1 app_testgame".as_ptr()), "a key that is cut off");
+    assert!(bad(|t| t.keys = c"app_testgame_01 secret_testgame_abc".as_ptr()), "everybody could read it");
+    // One with a key is served by it, and so is a game built before there were keys.
+    let good = |change: fn(&mut NetplayGame)| !bad(change);
+    assert!(good(|t| (t.id, t.keys) = (c"Test Game".as_ptr(), c"other_1 app_testgame_01".as_ptr())));
+    assert!(good(|t| {
+        t.size = std::mem::offset_of!(NetplayGame, keys) as u32;
+        t.keys = c"app_never_".as_ptr();
+    }));
     assert!(unsafe { infinity_netplay::netplay_provider(std::ptr::null()) }.is_null());
 }

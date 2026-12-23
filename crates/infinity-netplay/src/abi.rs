@@ -91,6 +91,8 @@ pub struct NetplayGame {
     pub join_server: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub scores_found: Option<unsafe extern "C" fn(*mut c_void, u32, *const NetplayScore, u32, u32)>,
     pub counted: Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int)>,
+    /// Not in the tables of games from before it was there.
+    pub keys: *const c_char,
 }
 
 pub type Inbound =
@@ -142,7 +144,7 @@ mod tests {
             NetplayPlayer { size, proven, name, id }
             NetplayServer { size, ready, address, pass }
             NetplayScore { size, place, score, also, when, name, id, info, info_size, me }
-            NetplayGame { size, version, ctx, id, build, shape, max_players, data_folder, log, player_changed, rooms_found, join_room, join_failed, send, join_server, scores_found, counted }
+            NetplayGame { size, version, ctx, id, build, shape, max_players, data_folder, log, player_changed, rooms_found, join_room, join_failed, send, join_server, scores_found, counted, keys }
             NetplayProvider { size, version, user, name, start, stop, tick, player, open_page, search, hosting, admit, left, inbound, outbound, server, playing_on, report, scores }
         };
         for (name, value) in [

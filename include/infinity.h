@@ -61,7 +61,9 @@ enum {                              /* InfinityConfig.flags */
 typedef struct InfinityConfig {
     uint32_t size;
     uint32_t flags;                 /* 0, or INFINITY_OWN_ACCOUNTS */
-    const char *game;               /* the game's id on the network: "examplegame" */
+    const char *app_key;            /* the game's, from its app's page on the network's site: "app_examplegame_...". It is no
+                                       secret. With infinity-dev, the game's id alone will do: "examplegame", 3 to 24 of
+                                       a-z and 0-9. Never a server's secret key: whoever has the game could read it */
     const char *version;            /* players meet only with the same one: "1.4.0" */
     const char *data_folder;        /* a folder this game may write to: it keeps a small key there */
     const char *identity;           /* NULL: Infinity. Another network's Identity service, or infinity-dev's */
@@ -71,8 +73,8 @@ typedef struct InfinityConfig {
     void *user;
 } InfinityConfig;
 
-/* Starts it. When the Infinity Launcher or another Infinity game signed the player in on this computer, they are signed
- * in here too. */
+/* Starts it. A player whom a launcher signed in on this computer is signed in here too. INFINITY_E_ARGUMENT: the log says
+ * what is wrong. */
 INFINITY_API int infinity_open(const InfinityConfig *config, Infinity **out);
 /* Leaves the room and stops. Nothing of it runs once it returned. The one call that may take a moment: a request on its
  * way is waited for. With a socket of your own, call infinity_leave first and send what infinity_next still gives. */
@@ -119,10 +121,12 @@ enum {                              /* InfinityAccount.state */
     INFINITY_SIGNED_OUT = 0,
     INFINITY_SIGN_IN_OPEN = 1,      /* open url in a browser, or show it as a QR code, and show code: the player sees the
                                        same one there */
-    INFINITY_CHOOSE_NAME = 2,       /* a new player: ask for a gamertag (name holds a free one), infinity_sign_in_name.
-                                       message says why the last one they tried is not theirs */
+    INFINITY_CHOOSE_NAME = 2,       /* a new player, on a network whose page does not ask for a gamertag itself: ask for one
+                                       (name holds a free one), infinity_sign_in_name. message says why the last one they
+                                       tried is not theirs */
     INFINITY_SIGNED_IN = 3,
-    INFINITY_ACCOUNT_HELD = 4       /* cannot play: message says why, in words for the player */
+    INFINITY_ACCOUNT_HELD = 4       /* cannot play: message says why, in words for the player. It may be about them, or about
+                                       the game: its app is paused, or still in test and they are none of its testers */
 };
 
 typedef struct InfinityAccount {
@@ -138,12 +142,14 @@ typedef struct InfinityAccount {
 } InfinityAccount;
 
 INFINITY_API int infinity_account(Infinity *inf, InfinityAccount *out);
-/* Starts a sign-in: INFINITY_EV_ACCOUNT when there is something to show. Not needed when the Launcher signed them in.
- * Signed in here, they are signed in to every Infinity game on this computer. */
+/* Starts a sign-in: INFINITY_EV_ACCOUNT when there is something to show. The page names your game, and the player says
+ * there that it may play as them. The sign-in is this game's alone: each game asks once, and the player sees and ends them
+ * all on the network's site. A player whom a launcher signed in is signed in here from the start, and sees no such page:
+ * they said yes to the launcher, for every game on this computer. */
 INFINITY_API int infinity_sign_in(Infinity *inf);
 INFINITY_API int infinity_sign_in_name(Infinity *inf, const char *gamertag);
 INFINITY_API int infinity_sign_in_cancel(Infinity *inf);
-/* Signs out of every Infinity game on this computer. */
+/* Signs out of this game. Whom a launcher signed in stays signed in everywhere else. */
 INFINITY_API int infinity_sign_out(Infinity *inf);
 
 /* Signs in to this one server with an account of the server's own, instead of the Infinity one: for servers that keep

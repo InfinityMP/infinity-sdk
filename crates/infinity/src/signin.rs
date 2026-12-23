@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! A sign-in from inside the game: it shows an address and a code, the player signs in with Discord in a browser and
-//! sees the same code there, and a new player chooses a gamertag. What comes of it is an account for the file every
-//! Infinity game on this computer shares.
+//! A sign-in from inside the game: it shows an address and a code. The player opens the network's site there, signs in with
+//! Discord, sees the same code and which game asks for what, and says yes. What comes of it is a key that plays this game
+//! and nothing else. On a network without apps the page is the Identity service's own, and a new player may be asked for a
+//! gamertag in the game.
 
 use crate::account::{Account, Secret, name_ok};
 use crate::http::{Http, Method, QUICK, Reply};
@@ -51,7 +52,13 @@ fn device() -> &'static str {
 }
 
 fn words(r: &Reply) -> String {
-    match r.code().as_str() {
+    let code = r.code();
+    if let Some(usual) = crate::app::refused(&code) {
+        // The service knows the app's name.
+        let its = clean(r.body["error"]["message"].as_str().unwrap_or_default(), 200);
+        return if its.is_empty() { usual.into() } else { its };
+    }
+    match code.as_str() {
         "NAME_INVALID" => NAME_RULE.into(),
         "NAME_REGISTERED" => "That gamertag is taken.".into(),
         "NAME_RESERVED" => "That gamertag cannot be used.".into(),
@@ -66,10 +73,10 @@ fn words(r: &Reply) -> String {
 }
 
 impl SignIn {
-    /// Starts one. Err: why not, for the player.
-    pub fn begin(http: &Http, identity: &str) -> Result<SignIn, String> {
+    /// Starts one for the game with this app key. Err: why not, for the player.
+    pub fn begin(http: &Http, identity: &str, app_key: &str) -> Result<SignIn, String> {
         let base = base(identity);
-        let body = json!({"device": device()}).to_string();
+        let body = json!({"device": device(), "appKey": app_key}).to_string();
         let r = http
             .send(Method::Post, &format!("{base}{API}/begin"), &[], Some(body.as_bytes()), QUICK)
             .map_err(|_| "Infinity cannot be reached right now.")?;
@@ -81,9 +88,11 @@ impl SignIn {
         else {
             return Err("Infinity gave a sign-in that cannot be read.".into());
         };
-        // The player is sent to the service that was asked, and nowhere else.
-        if !url.starts_with(&format!("{base}/")) {
-            return Err("Infinity gave a sign-in page of somebody else's.".into());
+        // The network's site has an address of its own. It is a page, and no less safe a way than the service itself.
+        let page = url.starts_with("https://") || (base.starts_with("http://") && url.starts_with("http://"));
+        // Some games hand it to a command line.
+        if !page || !url.bytes().all(|b| b.is_ascii_graphic() && !b"\"'\\`|^<>".contains(&b)) {
+            return Err("Infinity gave a sign-in page that cannot be opened.".into());
         }
         let secs = |k: &str, usual: u64, most| Duration::from_secs(r.body[k].as_u64().unwrap_or(usual).clamp(1, most));
         let (now, every) = (Instant::now(), secs("interval", 2, 30));
@@ -146,7 +155,7 @@ impl SignIn {
 }
 
 fn done(r: &Value) -> Step {
-    let secret = r["deviceKey"].as_str().or_else(|| r["pin"].as_str());
+    let secret = ["playKey", "deviceKey", "pin"].iter().find_map(|k| r[k].as_str());
     match (r["name"].as_str().filter(|n| name_ok(n)), secret) {
         (Some(name), Some(secret)) => Step::Done(Account { name: name.into(), secret: Secret::new(secret) }),
         _ => Step::Over("Infinity gave an account that cannot be read.".into()),
@@ -170,17 +179,36 @@ mod tests {
         let http = Http::default();
         let begin = |status, body| {
             *answer.lock().unwrap() = (status, body);
-            SignIn::begin(&http, &url)
+            SignIn::begin(&http, &url, "app_testgame_01")
         };
         let good = json!({"pollToken": "t", "shownCode": "K7Q2-M9XD", "url": format!("{url}/link?code=K7Q2M9XD"), "interval": 1});
         assert!(begin(404, Value::Null).err().unwrap().contains("Launcher"), "it has no sign-in from a game");
-        for (field, bad) in
-            [("url", json!("https://elsewhere.example/link")), ("url", json!(7)), ("pollToken", json!(""))]
-        {
+        let asked: Value = serde_json::from_slice(&seen.lock().unwrap()[0].body).unwrap();
+        assert_eq!(asked["appKey"], "app_testgame_01");
+        let no = json!({"error": {"code": "APP_PAUSED", "message": "Test Game is paused."}});
+        assert_eq!(begin(403, no).err().unwrap(), "Test Game is paused.");
+        let no = json!({"error": {"code": "APP_UNKNOWN"}});
+        assert!(begin(403, no).err().unwrap().contains("isn't registered"));
+        for (field, bad) in [
+            ("url", json!("file:///c:/windows/system32/calc.exe")),
+            ("url", json!("https://play.example.net/authorize?code=K7Q2M9XD\" & calc")),
+            ("url", json!("https://play.example.net/authorize?code=K7Q2M9XD\"&calc")),
+            ("url", json!("https://play.example.net/authorize?code=K7Q2M9XD|calc")),
+            ("url", json!(format!("https://play.example.net/{}", "a".repeat(255)))),
+            ("url", json!(7)),
+            ("pollToken", json!("")),
+        ] {
             let mut b = good.clone();
             b[field] = bad;
             assert!(begin(200, b).is_err(), "{field}");
         }
+        let mut sites = good.clone();
+        sites["url"] = json!("https://play.example.net/authorize?code=K7Q2M9XD");
+        assert_eq!(
+            begin(200, sites).unwrap().url,
+            "https://play.example.net/authorize?code=K7Q2M9XD",
+            "the network's site"
+        );
         let mut s = begin(200, good).unwrap();
         assert_eq!(s.code, "K7Q2-M9XD");
         let mut poll = |status, body| {
@@ -191,6 +219,9 @@ mod tests {
         assert_eq!(poll(500, Value::Null), Step::Same, "it may answer again");
         assert_eq!(poll(200, json!({"state": "failed", "message": "Too new."})), Step::Over("Too new.".into()));
         assert!(matches!(poll(200, json!({"state": "done", "name": "a b", "pin": "123456"})), Step::Over(_)));
+        let key = format!("d.{}.{}", "0a".repeat(4), "1b".repeat(16));
+        let ann = Account { name: "ann".into(), secret: Secret::new(key.clone()) };
+        assert_eq!(poll(200, json!({"state": "done", "name": "ann", "playKey": key})), Step::Done(ann));
         assert_eq!(poll(404, Value::Null), Step::Over(LATE.into()));
         assert_eq!(poll(200, json!({"state": "choose", "suggested": "ann"})), Step::Changed);
         assert_eq!(poll(200, json!({"state": "choose", "suggested": "ann"})), Step::Same);

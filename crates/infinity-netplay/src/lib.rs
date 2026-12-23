@@ -735,6 +735,32 @@ unsafe fn given<'a, T>(p: *const T) -> Option<&'a T> {
     unsafe { (!p.is_null() && p.cast::<u32>().read() as usize >= size_of::<T>()).then(|| &*p) }
 }
 
+/// The game's table, with nothing in what came later than the header it was built with.
+unsafe fn table_of(p: *const NetplayGame) -> Option<NetplayGame> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: every struct starts with its size, and the game's is that long.
+    let size = unsafe { p.cast::<u32>().read() } as usize;
+    if size < std::mem::offset_of!(NetplayGame, keys) {
+        return None;
+    }
+    // SAFETY: no function and no text is zeros, and no more is copied than there is on either side.
+    unsafe {
+        let mut g: NetplayGame = std::mem::zeroed();
+        let to = std::ptr::from_mut(&mut g).cast::<u8>();
+        std::ptr::copy_nonoverlapping(p.cast::<u8>(), to, size.min(size_of::<NetplayGame>()));
+        Some(g)
+    }
+}
+
+/// Infinity's key among those a game has. Without one, its id: Infinity then says in the game that it isn't registered, and
+/// a network without apps takes it as it is. A server's secret key goes on too, so that the log says what it does there.
+fn key_of<'a>(keys: &'a str, id: &'a str) -> &'a str {
+    let of = |good: fn(&str) -> bool| keys.split_ascii_whitespace().find(|k| good(k));
+    of(infinity::app::has_secret).or_else(|| of(|k| k.starts_with("app_"))).unwrap_or(id)
+}
+
 /// The same, for one the game wants filled in.
 unsafe fn place<'a, T>(out: *mut T) -> Option<&'a mut T> {
     // SAFETY: as above, and it is the game's to be written to.
@@ -982,16 +1008,22 @@ pub fn provider(game: NetplayGame, settings: Settings, browser: fn(&str)) -> Opt
 pub unsafe extern "C" fn netplay_provider(game: *const NetplayGame) -> *const NetplayProvider {
     let made = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the game's table and its texts, which stay until the provider stopped.
-        let (g, id, build, folder) = unsafe {
-            let g = *given(game).filter(|g| g.version == VERSION)?;
-            (g, read(g.id)?, read(g.build)?, read(g.data_folder).unwrap_or("."))
+        let (g, key, build, folder) = unsafe {
+            let g = table_of(game).filter(|g| g.version == VERSION)?;
+            (
+                g,
+                key_of(read(g.keys).unwrap_or_default(), read(g.id)?),
+                read(g.build)?,
+                read(g.data_folder).unwrap_or("."),
+            )
         };
         // Without it the room's key is for this run only.
         let _ = std::fs::create_dir_all(folder);
         let log = game_log(&g);
-        let made = provider(g, Settings::usual(id, build, folder.as_ref(), log.clone()), browser::open);
+        // What is wrong is in the log by then.
+        let made = provider(g, Settings::usual(key, build, folder.as_ref(), log.clone()), browser::open);
         if made.is_none() {
-            log.line(&format!("Infinity cannot serve this game: is {id:?} its id, and {build:?} its build?"));
+            log.line("Infinity cannot serve this game");
         }
         made
     }));

@@ -323,7 +323,10 @@ fn beholder_says(what: &str) -> (i32, String) {
         _ if is("the relay") || is("couldn't reach") || is("the host has no") || is("too many relay") => {
             (code::UNREACHABLE, "No connection to the host could be made.")
         }
-        _ => return (code::REFUSED, format!("The network said no ({}).", crate::clean(what, 60))),
+        _ => match crate::app::refused(what) {
+            Some(words) => (code::REFUSED, words),
+            None => return (code::REFUSED, format!("The network said no ({}).", crate::clean(what, 60))),
+        },
     };
     (e, words.into())
 }

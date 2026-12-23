@@ -21,8 +21,9 @@ always did.
 
 ## What you get
 
-- **Accounts.** Players sign in once, in the Infinity Launcher or in their browser, and are signed in to every game. Your
-  game never sees a password.
+- **Accounts.** Players sign in with the Infinity Launcher, once for every game, or from your game: a page opens in their
+  browser, names your game, and asks whether it may play as them. Your game never sees a password, and gets a key that
+  plays your game and does nothing else.
 - **Friends and invitations**, across all games on the network.
 - **Rooms.** One player hosts and the others join, from the list, by a code or by invitation. Players connect directly
   when their routers allow it, else through a relay. Every packet is encrypted, and every name is proven.
@@ -34,6 +35,24 @@ always did.
 Players come in with their Infinity account. A server that wants name-and-PIN accounts of its own can turn them on, for
 players who have none. They are off unless you ask for them, in the server and in the game, and they are for that one
 server: no friends, rooms or leaderboards. The server never sees the PIN.
+
+## Your app
+
+The code here is MIT: use it in any project, with any network. **Infinity's own network takes only games that are free and
+open source**, and playing online there never costs anything.
+
+On that network each game is an app, which its developer makes on Infinity's site and which carries a name, a description
+and a picture for players. It gives you two kinds of keys:
+
+| Key | Where it goes | Secret? |
+| --- | --- | --- |
+| `app_<id>_...` | In the game, mod or launcher: `app_key` in `infinity.h`, or one of `keys` in `netplay.h` | No |
+| `secret_<id>_...` | On your server, one for each: `secret_key` in `infinity_server.h` | Yes. The site shows it once and keeps only its public half |
+
+A new app is in test: you and the players you send a link to can use it. It opens to everybody once Infinity has looked at
+it. When a player, a game or a server is turned away, the SDK says why, in words you can show.
+
+> The site's pages for this aren't open yet. Until then, develop with `infinity-dev`, which needs no app.
 
 ## What stays yours
 
@@ -109,6 +128,7 @@ and runs these examples.
 
 ## Licence
 
-[MIT](LICENSE): use the SDK in any project, open or closed. The leaderboards' service, `infinity-scores`, is
+[MIT](LICENSE): use the SDK in any project, open or closed. Infinity's own network has [rules of its own](#your-app) for the
+games on it. The leaderboards' service, `infinity-scores`, is
 [AGPL-3.0](crates/infinity-scores/LICENSE), and so is [`infinity-dev`](crates/infinity-dev/LICENSE), which contains the
 network's own servers. No part of either goes into a game.

@@ -9,8 +9,10 @@
 //! - [`server`]: the other side: a game's own server; [`own`]: the accounts it may keep itself; [`flood`]: how
 //!   often somebody may do something.
 //! - [`listing`], [`account`], [`session`], [`http`]: the list, the shared sign-in, and how the services are asked.
+//! - [`app`]: what the network knows the game and its servers by.
 
 pub mod account;
+pub mod app;
 pub mod ffi;
 pub mod flood;
 pub mod http;

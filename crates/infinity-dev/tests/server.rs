@@ -42,6 +42,7 @@ fn server(name: &str, address: &str) -> (Server, Lines) {
     let lines = Lines::default();
     let to = lines.clone();
     let config = Config {
+        secret_key: String::new(),
         game: GAME.into(),
         version: "1.0.0".into(),
         address: address.into(),

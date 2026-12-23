@@ -18,21 +18,27 @@ typedef struct InfinityServer InfinityServer;
 typedef struct InfinityServerConfig {
     uint32_t size;
     uint32_t flags;                 /* 0, or INFINITY_OWN_ACCOUNTS: this server also keeps name-and-PIN accounts */
-    const char *game;               /* "examplegame" */
-    const char *version;
-    const char *address;            /* the public address players connect to, exactly: passes are made out to it.
-                                       "https://play.example.net:7000" */
-    const char *key_file;           /* made on the first start. It is what makes this server official: keep a copy, and
-                                       let nobody else read it. Two servers never share one. The server's own accounts
-                                       and the network's keys are kept beside it */
+    const char *game;               /* the game's id: "examplegame", 3 to 24 of a-z and 0-9. NULL when the secret_key says it */    const char *version;
+    const char *address;            /* the public address players connect to, exactly as on the app's page: passes are made
+                                       out to it. "https://play.example.net:7000" */
+    const char *key_file;           /* a file this server keeps for itself, "server.key", made on the first start. Without a
+                                       secret_key its key is in there: keep a copy, and let nobody else read it. The
+                                       server's own accounts and the network's keys are kept beside it. Two servers never
+                                       share one */
     const char *identity;           /* NULL: Infinity */
     const char *beholder;           /* NULL: Infinity */
     const char *scores;             /* NULL: Infinity */
     void (*log)(void *user, const char *line);
     void *user;
+    const char *secret_key;         /* this server's, from your app's page: "secret_examplegame_...". Whoever has it is this
+                                       server, so it is never in the code, nor in anything players get: read it from a file
+                                       or the environment. Each server has its own. NULL or "": the server makes a key for
+                                       itself, in key_file. That does for infinity-dev, and for servers that players run
+                                       when the app allows it; or register its public half on the page */
 } InfinityServerConfig;
 
-/* INFINITY_E_ARGUMENT: the log says what is wrong. */
+/* INFINITY_E_ARGUMENT: the log says what is wrong. It also says when the network does not know this server, so that
+ * players get no pass for it. */
 INFINITY_API int infinity_server_open(const InfinityServerConfig *config, InfinityServer **out);
 /* Takes the server off the list, so it may take a few seconds. */
 INFINITY_API void infinity_server_close(InfinityServer *server);

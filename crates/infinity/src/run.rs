@@ -9,6 +9,7 @@
 //! - and, for a game that asked for them, one makes the keys of servers' own accounts, which takes a moment.
 
 use crate::account::{Secret, name_ok};
+use crate::app::AppKey;
 use crate::http::{Http, Method, QUICK};
 use crate::line::random;
 use crate::own::{self, Mine};
@@ -47,7 +48,8 @@ const BEHOLDER_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Default)]
 pub struct Settings {
-    pub game: String,
+    /// The game's app key, or its id alone on a network without apps: [`AppKey`].
+    pub app_key: String,
     pub version: String,
     /// Where this game's own key is kept.
     pub folder: PathBuf,
@@ -70,10 +72,10 @@ pub struct Settings {
 
 impl Settings {
     /// The usual ones, or those the Launcher and `infinity-dev` set for the games they start.
-    pub fn usual(game: &str, version: &str, folder: &Path, log: Log) -> Settings {
+    pub fn usual(app_key: &str, version: &str, folder: &Path, log: Log) -> Settings {
         let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         Settings {
-            game: game.into(),
+            app_key: app_key.into(),
             version: version.into(),
             folder: folder.into(),
             identity: set("INFINITY_IDENTITY").unwrap_or_else(|| IDENTITY.into()),
@@ -243,17 +245,24 @@ fn room_key(folder: &Path, log: &Log) -> (SigningKey, Option<File>) {
 }
 
 impl Infinity {
-    /// None: the settings are no good, or the system gives no threads.
+    /// None: the settings are no good, which the log explains, or the system gives no threads.
     pub fn open(s: Settings) -> Option<Infinity> {
-        let game_ok = (1..=32).contains(&s.game.len())
-            && s.game.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        if !game_ok || !beholder_proto::default_version_ok(&s.version) {
+        let app = AppKey::read(&s.app_key).inspect_err(|why| s.log.line(&format!("the app key: {why}"))).ok()?;
+        if !beholder_proto::default_version_ok(&s.version) {
+            s.log.line(&format!("{} is not a version", crate::app::shown(&s.version)));
             return None;
         }
+        if app.text() == app.id() && !crate::http::is_local(&s.identity) {
+            s.log.line(
+                "the game gives its id and no app key. That does for infinity-dev; Infinity itself takes the key on the \
+                 app's page, app_<id>_...",
+            );
+        }
+        let game = app.id().to_string();
         let (key, lock) = room_key(&s.folder, &s.log);
-        let mut rooms = Rooms::new(s.log.clone(), &s.game, &s.version, &s.identity, key);
+        let mut rooms = Rooms::new(s.log.clone(), &game, &s.version, &s.identity, key);
         rooms.force_relay(s.force_relay);
-        let session = Arc::new(Session::new(s.log.clone(), Http::default(), &s.identity, &s.game, s.accounts.clone()));
+        let session = Arc::new(Session::new(s.log.clone(), Http::default(), &s.identity, app, s.accounts.clone()));
         // Many games take the player's name as they start: it is there at once, and the id once the service said it.
         let me = session.name().map_or_else(Me::default, |name| Me { sign: Sign::In, name, ..Me::default() });
         let core = Core {
@@ -264,7 +273,7 @@ impl Infinity {
             // A friend's whereabouts will do as well as a code.
             play: s.play.map(|p| social::place_at(&p).unwrap_or(p)),
             wishes: VecDeque::new(),
-            social: Social::new(&s.game).leaving_invites(s.leave_invitations),
+            social: Social::new(&game).leaving_invites(s.leave_invitations),
             scores: Scores::default(),
             own: s.own_accounts.then(|| Own {
                 mine: Mine::open(s.folder.join("infinity.own")),
@@ -282,7 +291,7 @@ impl Infinity {
             friends: Condvar::new(),
             own: Condvar::new(),
             net: Condvar::new(),
-            game: s.game.clone(),
+            game,
             scores: crate::base(&s.scores),
             start: Instant::now(),
         });
@@ -353,7 +362,7 @@ impl Infinity {
         self.wish(Wish::Cancel);
     }
 
-    /// Out of every Infinity game on this computer.
+    /// Out of this game.
     pub fn sign_out(&self) {
         self.wish(Wish::Out);
     }
@@ -801,8 +810,7 @@ fn error_of(t: &Trouble) -> i32 {
 
 /// The Identity service's thread.
 fn ask_identity(shared: &Shared, session: &Session) {
-    // The sign-in the account's id is known for.
-    let mut known: Option<(u64, Player)> = None;
+    let mut known = Known::default();
     let mut look = Instant::now();
     // The sign-in under way, and how the last one ended.
     let mut flow: Option<SignIn> = None;
@@ -825,7 +833,7 @@ fn ask_identity(shared: &Shared, session: &Session) {
             }
             let mut c = shared.lock();
             if me.online || me.sign != Sign::In {
-                let player = known.as_ref().filter(|_| me.sign == Sign::In).map(|(_, p)| p.clone());
+                let player = known.player.as_ref().filter(|_| me.sign == Sign::In).map(|(_, p)| p.clone());
                 c.rooms.signed_in(player, shared.now());
             }
             if me.sign != Sign::In || (!me.id.is_empty() && !c.me.id.is_empty() && c.me.id != me.id) {
@@ -914,7 +922,7 @@ fn sign_in(session: &Session, wish: Option<Wish>, flow: &mut Option<SignIn>, end
     let step = match (wish, flow.as_mut()) {
         // One that is under way goes on: its code is on the screen.
         (Some(Wish::Begin), Some(_)) => return,
-        (Some(Wish::Begin), None) => match SignIn::begin(http, session.identity()) {
+        (Some(Wish::Begin), None) => match SignIn::begin(http, session.identity(), session.app_key()) {
             Ok(f) => {
                 ended.clear();
                 *flow = Some(f);
@@ -1089,19 +1097,31 @@ fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble>
     session.call(method, &path, body.as_ref(), QUICK)
 }
 
+/// What the Identity service said of a sign-in, by its number.
+#[derive(Default)]
+struct Known {
+    /// The account's id.
+    player: Option<(u64, Player)>,
+    /// Why it gives this game no pass, and until when it is not asked again.
+    no: Option<(u64, Instant, Trouble)>,
+}
+
 /// Who is signed in on this computer, and whether the service says so too.
-fn who(session: &Session, known: &mut Option<(u64, Player)>) -> Me {
+fn who(session: &Session, known: &mut Known) -> Me {
     let r = session.signed().and_then(|s| {
-        if let Some((n, p)) = known.as_ref()
-            && *n == s.number
-        {
+        if let Some((_, p)) = known.player.as_ref().filter(|(n, _)| *n == s.number) {
             return Ok(p.clone());
         }
+        if let Some((.., why)) = known.no.as_ref().filter(|(n, until, _)| *n == s.number && Instant::now() < *until) {
+            return Err(why.clone());
+        }
         // The account's id is in every pass: one made out to nobody tells it.
-        let token = session.token_for(SELF)?;
+        let token = session.token_for(SELF).inspect_err(|t| {
+            known.no = matches!(t, Trouble::Refused { .. }).then(|| (s.number, Instant::now() + t.retry(), t.clone()));
+        })?;
         let id = crate::token::account_of(&token).unwrap_or_default();
         let p = Player { name: crate::clean(&s.name, 31), id, since: 0, until: 0 };
-        *known = Some((s.number, p.clone()));
+        known.player = Some((s.number, p.clone()));
         Ok(p)
     });
     let (sign, online) = (Sign::In, true);
@@ -1113,7 +1133,8 @@ fn who(session: &Session, known: &mut Option<(u64, Player)>) -> Me {
             let wait = matches!(&t, Trouble::Unreachable { .. })
                 || matches!(&t, Trouble::Refused { code, .. } if code == "RATE_LIMITED" || code.starts_with("HTTP 5"));
             if wait {
-                let id = known.as_ref().filter(|(_, p)| p.name == name).map(|(_, p)| p.id.clone()).unwrap_or_default();
+                let same = known.player.as_ref().filter(|(_, p)| p.name == name);
+                let id = same.map(|(_, p)| p.id.clone()).unwrap_or_default();
                 return Me { sign, name, id, ..Me::default() };
             }
             Me { sign: Sign::Held, name, message: t.words(), ..Me::default() }
@@ -1143,10 +1164,19 @@ mod tests {
 
     #[test]
     fn only_good_settings_open() {
-        let s =
-            |game: &str, version: &str| Settings { game: game.into(), version: version.into(), ..Settings::default() };
-        for bad in [s("", "1"), s("Test Game", "1"), s("test", ""), s("test", "1/2")] {
-            assert!(Infinity::open(bad).is_none());
+        for (app_key, version, why) in [
+            ("", "1", "is no app key"),
+            ("Test Game", "1", "is no app key"),
+            ("secret_test_abc", "1", "secret key"),
+            ("test", "", "not a version"),
+            ("app_test_01", "1/2", "not a version"),
+        ] {
+            let said = Arc::new(Mutex::new(String::new()));
+            let to = said.clone();
+            let log = Log::new(move |l| *to.lock().unwrap() = l.into());
+            let s = Settings { app_key: app_key.into(), version: version.into(), log, ..Settings::default() };
+            assert!(Infinity::open(s).is_none());
+            assert!(said.lock().unwrap().contains(why), "{app_key} {version}");
         }
     }
 }

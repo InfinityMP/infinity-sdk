@@ -18,6 +18,26 @@ pub struct InfinityServerConfig {
     scores: *const c_char,
     log: Option<LogFn>,
     user: *mut c_void,
+    secret_key: *const c_char,
+}
+
+/// The program's config, with nothing in what came later than the header it was built with.
+unsafe fn config_of(p: *const InfinityServerConfig) -> Option<InfinityServerConfig> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: every struct of the header starts with its size.
+    let size = unsafe { p.cast::<u32>().read_unaligned() } as usize;
+    if !(std::mem::offset_of!(InfinityServerConfig, secret_key)..1 << 20).contains(&size) {
+        return None;
+    }
+    // SAFETY: no text and no function is zeros, and no more is copied than there is on either side.
+    unsafe {
+        let mut c: InfinityServerConfig = std::mem::zeroed();
+        let to = std::ptr::from_mut(&mut c).cast::<u8>();
+        std::ptr::copy_nonoverlapping(p.cast::<u8>(), to, size.min(std::mem::size_of::<InfinityServerConfig>()));
+        Some(c)
+    }
 }
 
 #[repr(C)]
@@ -78,12 +98,8 @@ pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfi
     // SAFETY: a place for a pointer; the config is checked by its size, and its texts by `read`.
     unsafe {
         out.write(std::ptr::null_mut());
-        if size_of_theirs(config).is_none() {
-            return code::ARGUMENT;
-        }
-        let c = &*config;
-        let (Some(game), Some(version), Some(address), Some(key_file)) =
-            (read(c.game), read(c.version), read(c.address), read(c.key_file))
+        let Some(c) = config_of(config) else { return code::ARGUMENT };
+        let (Some(version), Some(address), Some(key_file)) = (read(c.version), read(c.address), read(c.key_file))
         else {
             return code::ARGUMENT;
         };
@@ -94,7 +110,8 @@ pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfi
             given.or_else(|| std::env::var(var).ok().filter(|v| !v.is_empty())).unwrap_or_else(|| usual.into())
         };
         let config = Config {
-            game: game.into(),
+            secret_key: read(c.secret_key).unwrap_or_default().into(),
+            game: read(c.game).unwrap_or_default().into(),
             version: version.into(),
             address: address.into(),
             key_file: key_file.into(),
@@ -305,12 +322,28 @@ mod tests {
     fn the_header_says_the_same() {
         let c = same! {
             "infinity_server.h"
-            InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, scores, log, user }
+            InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, scores, log, user, secret_key }
             InfinityServerResult { size, info_size, id, score, also, info }
             InfinityPlayer { size, name, id, until, own, zero }
             InfinityServerInfo { size, players, max_players, zero, name, region, details }
         };
         crate::ffi::tests::compiles("server", &(c + "_Static_assert(INFINITY_OWN_ACCOUNTS == 1, \"own accounts\");\n"));
+    }
+
+    /// A program built with the header from before secret keys has a shorter config, and whatever comes after it.
+    #[test]
+    fn an_older_config_has_no_secret_key() {
+        // SAFETY: zeros are no texts and no function.
+        let mut c: InfinityServerConfig = unsafe { std::mem::zeroed() };
+        (c.game, c.secret_key) = (c"examplegame".as_ptr(), std::ptr::without_provenance(1));
+        let mut of = |size: usize| {
+            c.size = size as u32;
+            // SAFETY: as long as it says, or longer.
+            unsafe { config_of(&c) }.map(|c| (!c.game.is_null(), c.secret_key.is_null()))
+        };
+        let old = std::mem::offset_of!(InfinityServerConfig, secret_key);
+        assert_eq!((of(old), of(old - 1)), (Some((true, true)), None));
+        assert_eq!(of(std::mem::size_of::<InfinityServerConfig>()), Some((true, false)));
     }
 
     #[test]

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The account this device is signed in with, in the file every Infinity game and the Infinity Launcher share
-//! (`accounts.dat`): signed in once, signed in everywhere.
+//! (`accounts.dat`). It holds the account a launcher signed in for every game (`acct.*`), and beside it what a game knows
+//! alone (`game.*`): the key it got when the player signed in there, which plays that game and no other, or that they signed
+//! out there. The player's last word counts: a game's own entry stands until a launcher signs somebody else in, or signs
+//! out: that is for every game on this computer.
 //!
 //! The file is `key=value` lines (`v=1` first). On Windows it is protected for this Windows user (DPAPI); elsewhere it
 //! is plain text only its owner may read, and a file others can read is not taken. It is written in one step, by one
@@ -35,6 +38,13 @@ impl Secret {
     }
     pub(crate) fn expose(&self) -> &str {
         &self.0
+    }
+}
+
+impl Account {
+    /// The number of the key the player is signed in with, by which the service knows it. None: it is a PIN.
+    pub(crate) fn key_number(&self) -> Option<&str> {
+        Some(self.secret.expose().strip_prefix("d.")?.split_once('.')?.0)
     }
 }
 
@@ -78,10 +88,28 @@ fn path_from(var: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     Some(base.join("infinity").join(FILE))
 }
 
-/// The account for the Identity Provider at `identity`, in the file at `path`.
+/// The account for the Identity Provider at `identity` that is signed in for every game, in the file at `path`.
 pub fn load_from(path: &Path, identity: &str) -> Lookup {
+    look(path, |d| d.account(&store_key(identity)))
+}
+
+/// Who plays `game`.
+pub fn load_for(path: &Path, identity: &str, game: &str) -> Lookup {
+    look(path, |d| d.player(&store_key(identity), game))
+}
+
+/// The account that is signed in in `game` alone. None: whoever plays it is signed in for every game, or nobody is.
+pub fn load_own(path: &Path, identity: &str, game: &str) -> Option<Account> {
+    let k = store_key(identity);
+    match look(path, |d| d.own_counts(&k, game).then(|| d.account_at(&own_at(&k, game)))?) {
+        Lookup::SignedIn(a) => Some(a),
+        _ => None,
+    }
+}
+
+fn look(path: &Path, find: impl FnOnce(&Doc) -> Option<Account>) -> Lookup {
     match read_twice(path) {
-        Ok(Some(t)) => parse(&t, identity),
+        Ok(Some(t)) => parse(&t, find),
         Ok(None) => Lookup::SignedOut,
         Err(why) => Lookup::Unreadable(why),
     }
@@ -266,15 +294,59 @@ impl Doc {
         [format!("v={}\n", self.version)].into_iter().chain(lines).collect()
     }
 
-    fn account(&self, k: &str) -> Option<Account> {
-        let (name, secret) = (self.get(&format!("acct.{k}.name")), self.get(&format!("acct.{k}.pin")));
+    fn account_at(&self, at: &str) -> Option<Account> {
+        let (name, secret) = (self.get(&format!("{at}.name")), self.get(&format!("{at}.pin")));
         (name_ok(name) && secret_ok(secret)).then(|| Account { name: name.into(), secret: Secret::new(secret) })
+    }
+
+    /// The one signed in for every game.
+    fn account(&self, k: &str) -> Option<Account> {
+        self.account_at(&format!("acct.{k}"))
+    }
+
+    /// Whether the game's own entry says who plays it. It does as long as the account for every game is the one it was made
+    /// beside; made beside none, as long as no launcher signed anybody in or out since.
+    fn own_counts(&self, k: &str, game: &str) -> bool {
+        let of = |field: &str| self.get(&format!("{}.{field}", own_at(k, game)));
+        let when = |at: &str| at.parse().unwrap_or(0u64);
+        match self.account(k) {
+            _ if of("beside").is_empty() => false,
+            Some(a) => of("beside") == mark(Some(&a)),
+            None => of("beside") == NOBODY && when(self.get(&format!("acct.{k}.updated"))) <= when(of("at")),
+        }
+    }
+    fn player(&self, k: &str, game: &str) -> Option<Account> {
+        if self.own_counts(k, game) { self.account_at(&own_at(k, game)) } else { self.account(k) }
+    }
+
+    /// Writes the game's own entry: this account, or nobody.
+    fn set_own(&mut self, k: &str, game: &str, a: Option<&Account>, beside: &str) {
+        let (at, now) = (own_at(k, game), unix());
+        self.set(&format!("{at}.name"), a.map_or("", |a| &a.name));
+        self.set(&format!("{at}.pin"), a.map_or("", |a| a.secret.expose()));
+        self.set(&format!("{at}.beside"), beside);
+        self.set(&format!("{at}.at"), if beside.is_empty() { "" } else { &now });
     }
 }
 
-fn parse(text: &str, identity: &str) -> Lookup {
+/// [`mark`] where no account is signed in for every game.
+const NOBODY: &str = "-";
+
+/// Where a game's own entry is.
+fn own_at(k: &str, game: &str) -> String {
+    format!("game.{k}.{game}")
+}
+
+/// What a game's own entry remembers the account for every game by. Nothing in it is secret: a key's number, which stays
+/// when the player is renamed, or the name.
+fn mark(shared: Option<&Account>) -> String {
+    let Some(a) = shared else { return NOBODY.into() };
+    a.key_number().map_or_else(|| a.name.to_ascii_lowercase(), |n| format!("d.{}", n.to_ascii_lowercase()))
+}
+
+fn parse(text: &str, find: impl FnOnce(&Doc) -> Option<Account>) -> Lookup {
     match Doc::parse(text) {
-        Some(d) => d.account(&store_key(identity)).map_or(Lookup::SignedOut, Lookup::SignedIn),
+        Some(d) => find(&d).map_or(Lookup::SignedOut, Lookup::SignedIn),
         None => Lookup::Unreadable("the account file is damaged".into()),
     }
 }
@@ -371,7 +443,8 @@ fn unix() -> String {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string()
 }
 
-/// Signs this account in, on this computer. `discord`: its secret is not one the player knows.
+/// Signs this account in for every game on this computer, as a launcher does. `discord`: its secret is not one the player
+/// knows.
 pub fn put(path: &Path, identity: &str, a: &Account, discord: bool) -> Result<(), String> {
     if !name_ok(&a.name) || !secret_ok(a.secret.expose()) {
         return Err("that is no account".into());
@@ -400,23 +473,77 @@ pub fn put(path: &Path, identity: &str, a: &Account, discord: bool) -> Result<()
     })
 }
 
-/// The account signed in here is called `name` now. Nothing changes when another is signed in by now.
-pub fn renamed(path: &Path, identity: &str, a: &Account, name: &str) -> Result<(), String> {
+/// Signs this account in, in `game` alone.
+pub fn put_for(path: &Path, identity: &str, game: &str, a: &Account) -> Result<(), String> {
+    if !name_ok(&a.name) || !secret_ok(a.secret.expose()) {
+        return Err("that is no account".into());
+    }
+    let k = store_key(identity);
+    change(path, |d| {
+        let new = d.player(&k, game).as_ref() != Some(a);
+        if new {
+            let beside = mark(d.account(&k).as_ref());
+            d.set_own(&k, game, Some(a), &beside);
+        }
+        new
+    })
+}
+
+/// Signs `name` out, in `game` alone. Not whoever else is signed in by now. The key they had there is not ended by this.
+pub fn remove_for(path: &Path, identity: &str, game: &str, name: &str) -> Result<(), String> {
+    let k = store_key(identity);
+    change(path, |d| {
+        let is = d.player(&k, game).is_some_and(|a| a.name.eq_ignore_ascii_case(name));
+        if is {
+            let beside = d.account(&k).map_or(String::new(), |a| mark(Some(&a)));
+            d.set_own(&k, game, None, &beside);
+        }
+        is
+    })
+}
+
+/// Forgets the game's own entry once a launcher had the last word, so that it never comes back.
+pub fn settle(path: &Path, identity: &str, game: &str) -> Result<(), String> {
+    let k = store_key(identity);
+    change(path, |d| {
+        let over = !d.own_counts(&k, game) && !d.get(&format!("{}.beside", own_at(&k, game))).is_empty();
+        if over {
+            d.set_own(&k, game, None, "");
+        }
+        over
+    })
+}
+
+/// The account that plays `game` is called `name` now. Nothing changes when another is signed in by now.
+pub fn renamed(path: &Path, identity: &str, game: &str, a: &Account, name: &str) -> Result<(), String> {
     if !name_ok(name) {
         return Err("that is no gamertag".into());
     }
     let (k, now) = (store_key(identity), unix());
     change(path, |d| {
-        let same = a.name != name && d.account(&k).as_ref() == Some(a);
-        if same {
-            d.set(&format!("acct.{k}.name"), name);
-            d.set(&format!("acct.{k}.updated"), &now);
+        let own = d.own_counts(&k, game);
+        let same = a.name != name && d.player(&k, game).as_ref() == Some(a);
+        match (same, own) {
+            (false, _) => {}
+            (true, true) => d.set(&format!("{}.name", own_at(&k, game)), name),
+            (true, false) => {
+                let was = mark(Some(a));
+                d.set(&format!("acct.{k}.name"), name);
+                d.set(&format!("acct.{k}.updated"), &now);
+                // It is the same player still, beside whom other games have entries of their own.
+                let its = mark(d.account(&k).as_ref());
+                let theirs = format!("game.{k}.");
+                let beside =
+                    |(at, v): &&mut (String, String)| at.starts_with(&theirs) && at.ends_with(".beside") && *v == was;
+                d.lines.iter_mut().filter(beside).for_each(|(_, v)| v.clone_from(&its));
+            }
         }
         same
     })
 }
 
-/// Signs `name` out, in every game on this computer. Not whoever else is signed in by now.
+/// Signs `name` out, in every game on this computer, whoever plays one of them alone too. Not when somebody else is signed in
+/// by now.
 pub fn remove(path: &Path, identity: &str, name: &str) -> Result<(), String> {
     let (k, now) = (store_key(identity), unix());
     change(path, |d| {
@@ -435,6 +562,7 @@ pub fn remove(path: &Path, identity: &str, name: &str) -> Result<(), String> {
         ] {
             d.set(&format!("acct.{k}.{field}"), value);
         }
+        d.lines.retain(|(at, _)| !at.starts_with(&format!("game.{k}.")));
         true
     })
 }
@@ -466,6 +594,7 @@ mod tests {
         let k = store_key(IDENTITY);
         let other = "acct.0000000000000000.name=Bob\r\n";
         let t = format!("\u{feff}v=1\r\n# note\r\nrev=4\r\nacct.{k}.name=Ann_1\r\nacct.{k}.pin=123456\r\n{other}");
+        let parse = |text: &str, identity: &str| parse(text, |d| d.account(&store_key(identity)));
         let Lookup::SignedIn(a) = parse(&t, FIRST_IDENTITY) else { panic!() };
         assert_eq!((a.name.as_str(), a.secret.expose()), ("Ann_1", "123456"));
         assert_eq!(format!("{a:?}"), "Account { name: \"Ann_1\", secret: Secret(..) }", "the secret is never printed");
@@ -516,13 +645,13 @@ mod tests {
             true
         })
         .unwrap();
-        renamed(&path, IDENTITY, &on("Bob", &key), "Rob").unwrap();
+        renamed(&path, IDENTITY, "a", &on("Bob", &key), "Rob").unwrap();
         assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Rob", &key)));
         assert!(text().contains(&format!("acct.{k}.consent=1\n")) && text().contains(&format!("acct.{k}.discord=1\n")));
-        renamed(&path, IDENTITY, &on("Bob", &key), "Robert").unwrap();
+        renamed(&path, IDENTITY, "a", &on("Bob", &key), "Robert").unwrap();
         assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Rob", &key)));
-        assert!(renamed(&path, IDENTITY, &on("Rob", &key), "not a name").is_err());
-        renamed(&path, IDENTITY, &on("Rob", &key), "Bob").unwrap();
+        assert!(renamed(&path, IDENTITY, "a", &on("Rob", &key), "not a name").is_err());
+        renamed(&path, IDENTITY, "a", &on("Rob", &key), "Bob").unwrap();
         // Ann is not the one signed in any more.
         remove(&path, IDENTITY, "Ann").unwrap();
         assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Bob", &key)));
@@ -539,6 +668,79 @@ mod tests {
         assert!(put(&path, IDENTITY, &on("Ann", "123456"), false).is_err());
         assert_eq!(text(), "rubbish");
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A game's own sign-in is that game's, and stands until a launcher signs somebody else in for all of them, or signs out.
+    #[test]
+    fn a_game_has_a_sign_in_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(FILE);
+        let key = |n: &str| format!("d.{}.{}", n.repeat(4), "1b".repeat(16));
+        let on = |name: &str, n: &str| Account { name: name.into(), secret: Secret::new(key(n)) };
+        let who = |game: &str| match load_for(&path, IDENTITY, game) {
+            Lookup::SignedIn(a) => a.name,
+            Lookup::SignedOut => "-".into(),
+            Lookup::Unreadable(why) => why,
+        };
+        // No launcher: each game asks once.
+        put_for(&path, IDENTITY, "a", &on("Ann", "0a")).unwrap();
+        assert_eq!((who("a"), who("b"), load_from(&path, IDENTITY)), ("Ann".into(), "-".into(), Lookup::SignedOut));
+        assert!(put_for(&path, IDENTITY, "a", &on("no name", "0a")).is_err());
+        // A launcher signs Bob in: every game follows, and the older sign-in never comes back.
+        put(&path, IDENTITY, &on("Bob", "0b"), true).unwrap();
+        assert_eq!((who("a"), who("b")), ("Bob".into(), "Bob".into()));
+        settle(&path, IDENTITY, "a").unwrap();
+        settle(&path, IDENTITY, "a").unwrap();
+        assert!(!read(&path).unwrap().unwrap().contains("game."), "forgotten");
+        // Out of one game alone, whatever Bob is called; and in again there as somebody else.
+        remove_for(&path, IDENTITY, "a", "Ann").unwrap();
+        assert_eq!(who("a"), "Bob", "Ann is not the one who plays it");
+        remove_for(&path, IDENTITY, "a", "bob").unwrap();
+        renamed(&path, IDENTITY, "b", &on("Bob", "0b"), "Rob").unwrap();
+        settle(&path, IDENTITY, "a").unwrap();
+        assert_eq!((who("a"), who("b")), ("-".into(), "Rob".into()));
+        put_for(&path, IDENTITY, "a", &on("Cid", "0c")).unwrap();
+        renamed(&path, IDENTITY, "a", &on("Cid", "0c"), "Sid").unwrap();
+        assert_eq!((who("a"), who("b")), ("Sid".into(), "Rob".into()));
+        let own = |game: &str| load_own(&path, IDENTITY, game).map(|a| a.name);
+        assert_eq!((own("a").as_deref(), own("b")), (Some("Sid"), None));
+        // The launcher signs out: nobody is signed in in any game.
+        remove(&path, IDENTITY, "Rob").unwrap();
+        assert_eq!((who("a"), who("b")), ("-".into(), "-".into()));
+        assert!(!read(&path).unwrap().unwrap().contains("game."));
+        // In again in one alone, which goes by itself.
+        put_for(&path, IDENTITY, "a", &on("Cid", "0c")).unwrap();
+        assert_eq!((who("a"), who("b")), ("Cid".into(), "-".into()));
+        remove_for(&path, IDENTITY, "a", "Cid").unwrap();
+        assert!(who("a") == "-" && !read(&path).unwrap().unwrap().contains("game."));
+        // A launcher that knows nothing of games' own entries signs in and out while the game doesn't run.
+        put_for(&path, IDENTITY, "a", &on("Cid", "0c")).unwrap();
+        let k = store_key(IDENTITY);
+        change(&path, |d| {
+            d.set(&format!("acct.{k}.updated"), &(unix().parse::<u64>().unwrap() + 5).to_string());
+            true
+        })
+        .unwrap();
+        assert_eq!(who("a"), "-");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An account signed in with a PIN is remembered by its name: a new gamertag is followed everywhere.
+    #[test]
+    fn a_rename_leaves_other_games_their_own() {
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(FILE);
+        let on = |name: &str| Account { name: name.into(), secret: Secret::new("123456") };
+        put(&path, IDENTITY, &on("Ann"), false).unwrap();
+        put_for(&path, IDENTITY, "a", &on("Bob")).unwrap();
+        remove_for(&path, IDENTITY, "b", "Ann").unwrap();
+        renamed(&path, IDENTITY, "c", &on("Ann"), "Anna").unwrap();
+        assert_eq!(load_for(&path, IDENTITY, "a"), Lookup::SignedIn(on("Bob")));
+        assert_eq!(load_for(&path, IDENTITY, "b"), Lookup::SignedOut);
+        assert_eq!(load_for(&path, IDENTITY, "c"), Lookup::SignedIn(on("Anna")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

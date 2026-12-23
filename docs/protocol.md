@@ -3,6 +3,26 @@
 What [`infinity_server.h`](../include/infinity_server.h) does, for a server in any language. You need HTTPS, JSON and
 Ed25519. `IDENTITY`, `BEHOLDER` and `SCORES` are the network's addresses.
 
+## 0. Your server's key
+
+On a network with apps, as Infinity, your server is registered on your app's page: with the exact public address players
+connect to, and a key. The page gives you that key once, as `secret_<game>_<43 characters>`. The 43 characters are the seed
+(the private half) of an Ed25519 key, in base64url without padding, and may have `_` and `-` in them. Or make a key yourself,
+and register its public half.
+
+Players get no pass for an address that isn't registered: their game says so, with the code `SERVER_NOT_REGISTERED`. To
+notice it yourself, look for your game in `GET IDENTITY/identity/v1/apps`. A 404 there means a network without apps, which
+takes every server.
+
+```json
+{"apps":[{"id":"starblazer","kind":"game","state":"public","servers":"listed",
+          "serverKeys":[{"publicKey":"<base64url>","name":"Europe","address":"https://play.example.net:8000"}]}]}
+```
+
+- `state` is `test`, `public`, `paused` or `banned`. Nobody gets a pass for a game that is paused or banned, and in test only
+  its developer and its testers do.
+- `servers` is `listed` (those in `serverKeys`), `anyone` or `none`.
+
 ## 1. Check a player's pass
 
 The game sends your server a pass, made out to your server's address. It looks like `nplnid1.<payload>.<signature>`,
@@ -42,7 +62,7 @@ passes from before that moment. When the call fails, nobody leaves. Passes that 
 
 ## 3. Appear in the server list
 
-Make an Ed25519 key once and keep it: it is your server's identity. Every 30 seconds while you're open:
+Your server's key is its identity in the list. Every 30 seconds while you're open:
 
 `POST BEHOLDER/v2/<game>/announce`
 

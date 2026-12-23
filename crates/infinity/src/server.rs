@@ -6,6 +6,7 @@
 //! the keys, the question who may no longer play, and the listing. The keys are kept beside the server's own key, so a
 //! server that starts while the network is down lets players in too.
 
+use crate::app::{id_ok, shown};
 use crate::flood::Flood;
 use crate::http::{Http, Method, QUICK, Reply};
 use crate::listing::DATA;
@@ -63,11 +64,14 @@ const RESULTS: usize = 10_000;
 
 #[derive(Clone, Default)]
 pub struct Config {
+    /// This server's key from the app's page. Empty: it makes one of its own, which can be registered there too.
+    pub secret_key: String,
+    /// The game's id. A secret key says it too.
     pub game: String,
     pub version: String,
     /// The address players connect to: passes are made out to it.
     pub address: String,
-    /// The server's own key, made on the first start.
+    /// Where the server's own key is, made on the first start when it has no secret key. What else it keeps is beside it.
     pub key_file: PathBuf,
     pub identity: String,
     pub beholder: String,
@@ -151,6 +155,8 @@ struct Shared {
     config: Config,
     pace: Pace,
     key: SigningKey,
+    /// The key is from the app's page.
+    registered: bool,
     ring: Mutex<Keyring>,
     /// The server's own accounts, when it keeps any.
     own: Option<Mutex<Accounts>>,
@@ -171,9 +177,9 @@ fn unix() -> u64 {
 /// Windows' word for a file somebody else has open.
 const SHARED: i32 = if cfg!(windows) { 32 } else { i32::MIN };
 
-/// The server's key, made when there is none. The file stays locked while the server runs: two with one key would take
-/// each other's place in the list.
-fn own_key(path: &Path) -> Result<(SigningKey, File), String> {
+/// The server's key: the one it was given, else that in the file, made when there is none. The file stays locked while the
+/// server runs: two with one key would take each other's place in the list.
+fn own_key(path: &Path, given: Option<SigningKey>) -> Result<(SigningKey, File), String> {
     let mut open = File::options();
     open.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -188,6 +194,9 @@ fn own_key(path: &Path) -> Result<(SigningKey, File), String> {
     if !crate::lock_file(&file) {
         return Err(taken());
     }
+    if let Some(key) = given {
+        return Ok((key, file));
+    }
     let mut kept = Vec::new();
     file.read_to_end(&mut kept).map_err(wrong)?;
     if kept.trim_ascii().is_empty() {
@@ -201,6 +210,35 @@ fn own_key(path: &Path) -> Result<(SigningKey, File), String> {
     let seed = bare.or_else(|| B64.decode(kept.trim_ascii()).ok()?.try_into().ok());
     let seed = seed.ok_or_else(|| format!("{}: this is not a server's key", path.display()))?;
     Ok((SigningKey::from_bytes(&seed), file))
+}
+
+/// What keeps players of this game from getting a pass for the server at `address` with this key, by the network's list of
+/// apps: for whoever runs it. None: nothing.
+fn unknown_there(apps: &Value, game: &str, address: &str, key: &SigningKey) -> Option<String> {
+    let Some(app) = apps["apps"].as_array()?.iter().find(|a| a["id"].as_str() == Some(game)) else {
+        return Some(format!("Infinity has no app {game}, so nobody gets a pass: its developer makes one on the site"));
+    };
+    let public = key.verifying_key().to_bytes();
+    let ours =
+        |s: &&Value| s["publicKey"].as_str().and_then(|k| URL_SAFE_NO_PAD.decode(k).ok()).is_some_and(|k| k == public);
+    match (app["state"].as_str()?, app["servers"].as_str()?) {
+        (state @ ("paused" | "banned"), _) => Some(format!("the app {game} is {state}, so nobody gets a pass")),
+        (_, "none") => Some(format!(
+            "the app {game} has no servers, so nobody gets a pass: its developer changes that on the app's page"
+        )),
+        (_, "listed") => match app["serverKeys"].as_array()?.iter().find(ours) {
+            None => Some(format!(
+                "this server is not registered, so nobody gets a pass: add it on the page of the app {game}, with the \
+                 address {address} and the key {}",
+                URL_SAFE_NO_PAD.encode(public)
+            )),
+            // While an app is in test, its servers' addresses are not told.
+            Some(s) => s["address"].as_str().filter(|a| !a.eq_ignore_ascii_case(address)).map(|a| {
+                format!("this server is registered as {a}, and runs as {address}: nobody gets a pass for the second")
+            }),
+        },
+        _ => None,
+    }
 }
 
 /// So many gone at once, or everybody, is a fault of the network and not a wave of bans.
@@ -244,6 +282,22 @@ impl Shared {
         self.lock().keys = Some(Instant::now());
         let keep = json!({"identity": canonical(&self.config.identity), "keys": r.body["keys"], "gameAliases": r.body["gameAliases"]});
         let _ = std::fs::write(self.keys_file(), keep.to_string());
+        Ok(())
+    }
+
+    /// Asks whether the network knows this server. A network without apps knows none, and takes them all.
+    fn check_app(&self, http: &Http, said: &mut Option<String>) -> Result<(), String> {
+        let c = &self.config;
+        let r = http.send(Method::Get, &format!("{}/identity/v1/apps", base(&c.identity)), &[], None, QUICK)?;
+        if !r.ok() && r.status != 404 {
+            return Err(r.why());
+        }
+        let game = self.ring().kept(&c.game).to_string();
+        let now = unknown_there(&r.body, &game, &c.address, &self.key);
+        if *said != now {
+            c.log.line(now.as_deref().unwrap_or("Infinity knows this server now"));
+            *said = now;
+        }
         Ok(())
     }
 
@@ -413,14 +467,17 @@ impl Shared {
         let mut friends = Work { due: now, what: "the question who is friends", ..Work::default() };
         let mut list = Work { due: now, what: "the listing", ..Work::default() };
         let mut results = Work { due: now, what: "the results for the leaderboards", ..Work::default() };
-        let mut listed = false;
+        let mut app = Work { due: now, what: "the network's list of apps", ..Work::default() };
+        let (mut listed, mut unknown) = (false, None);
         let Pace { every, soon, keys: refresh, again } = self.pace;
         loop {
-            let (shown, seated, new, reported) = {
+            let (shown, seated, new, reported, a_game_s) = {
                 let s = self.lock();
                 if s.stop {
                     break;
                 }
+                // One that is in no list, that nobody plays on and that has no key of an app's may be anything.
+                let a_game_s = self.registered || s.shown.is_some() || !s.seated.is_empty();
                 // What changed is told soon; nobody to ask about, and nothing to list, is no work.
                 let missed = self.ring().missed;
                 let new = s.seated.values().any(|p| p.ask);
@@ -435,6 +492,7 @@ impl Shared {
                         (_, true) if list.wrong.is_none() => list.due.min(list.done + soon),
                         _ => list.due,
                     },
+                    if a_game_s { app.due } else { keys.due },
                 ];
                 let now = Instant::now();
                 if missed && now >= next[0] {
@@ -443,12 +501,12 @@ impl Shared {
                 if s.shown.is_some() && now >= next[4] {
                     list.due = now;
                 }
-                let wait = next.iter().min().expect("five").saturating_duration_since(now);
+                let wait = next.iter().min().expect("six").saturating_duration_since(now);
                 if !wait.is_zero() {
                     let _ = self.wake.wait_timeout(s, wait);
                     continue;
                 }
-                (s.shown.clone(), !s.seated.is_empty(), new, !s.results.is_empty())
+                (s.shown.clone(), !s.seated.is_empty(), new, !s.results.is_empty(), a_game_s)
             };
             let log = &self.config.log;
             if Instant::now() >= keys.due {
@@ -477,6 +535,10 @@ impl Shared {
                     s.changed = s.shown.as_ref() != Some(&shown);
                 }
                 list.did(r, every, again, log);
+            }
+            if a_game_s && Instant::now() >= app.due {
+                let r = self.check_app(&http, &mut unknown);
+                app.did(r, refresh, again, log);
             }
         }
         if listed {
@@ -531,9 +593,24 @@ impl Server {
     }
 
     fn start(config: Config, pace: Pace) -> Result<Server, String> {
-        let config = Config { address: config.address.trim().trim_end_matches('/').into(), ..config };
-        if !beholder_id_ok(&config.game) || !default_version_ok(&config.version) {
-            return Err(format!("{:?} is not a game's id, or {:?} not a version", config.game, config.version));
+        let mut config = Config { address: config.address.trim().trim_end_matches('/').into(), ..config };
+        let key = match std::mem::take(&mut config.secret_key) {
+            none if none.trim().is_empty() => None,
+            text => {
+                let (id, key) = crate::app::server_key(&text)?;
+                if config.game.is_empty() {
+                    config.game = id;
+                } else if config.game != id {
+                    return Err(format!("the secret key is of the game {id}, and not of {}", shown(&config.game)));
+                }
+                Some(key)
+            }
+        };
+        if !id_ok(&config.game) {
+            return Err(format!("{} is not a game's id: 3 to 24 of a-z and 0-9", shown(&config.game)));
+        }
+        if !default_version_ok(&config.version) {
+            return Err(format!("{} is not a version", shown(&config.version)));
         }
         let at = config.address.split_once("://").filter(|(scheme, _)| matches!(*scheme, "https" | "http"));
         // What the network makes passes out to.
@@ -543,9 +620,10 @@ impl Server {
                 && h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
         };
         if !at.is_some_and(|(_, host)| host_ok(host)) || config.address.len() > 200 {
-            return Err(format!("{:?} is not a server's address: https://host:port", config.address));
+            return Err(format!("{} is not a server's address: https://host:port", shown(&config.address)));
         }
-        let (key, lock) = own_key(&config.key_file)?;
+        let registered = key.is_some();
+        let (key, lock) = own_key(&config.key_file, key)?;
         // What an operator writes down to make the server official.
         let id = listing_id(&public_key_b64(&key)).expect("a key's id");
         config.log.line(&format!("this server's id in the list is {id}"));
@@ -559,6 +637,7 @@ impl Server {
             config,
             pace,
             key,
+            registered,
             flood: Mutex::default(),
             state: Mutex::default(),
             wake: Condvar::new(),
@@ -633,10 +712,11 @@ impl Server {
         let r = ring.check(pass, &self.shared.config.address, game, now);
         let wake = first && ring.missed;
         drop(ring);
+        let mut s = self.shared.lock();
+        // With the lock: the thread looks for a missing key under it, and would sleep through a call that comes in between.
         if wake {
             self.shared.wake.notify_all();
         }
-        let mut s = self.shared.lock();
         match r {
             Ok(p) if s.refused.get(&p.id).is_some_and(|at| p.since <= *at) => Err(code::REFUSED),
             Ok(p) => {
@@ -754,11 +834,6 @@ impl Server {
         }
         code::OK
     }
-}
-
-/// What Beholder takes as a game's id.
-fn beholder_id_ok(id: &str) -> bool {
-    (1..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 impl Drop for Server {

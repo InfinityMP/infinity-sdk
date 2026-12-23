@@ -131,7 +131,8 @@ fn session_ports() -> Result<((u16, u16), std::net::UdpSocket), String> {
 }
 
 impl Network {
-    /// Starts it for the game with this id. The players' account files go into `folder`, one folder for each.
+    /// Starts it for the game with this id. It has no apps: the game may come with its id, or with any app key of that id.
+    /// The players' account files go into `folder`, one folder for each.
     pub async fn start(
         game: &str,
         lists: Lists,
@@ -242,7 +243,7 @@ impl Network {
     /// What the SDK is opened with to be this player.
     pub fn settings(&self, game: &str, player: &str, data: &Path) -> infinity::run::Settings {
         infinity::run::Settings {
-            game: game.into(),
+            app_key: game.into(),
             version: "1.0.0".into(),
             folder: data.into(),
             identity: self.identity.clone(),

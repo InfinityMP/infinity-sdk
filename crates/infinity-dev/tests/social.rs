@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use browser::log_in;
 use common::{GAME, Player, folder, network};
-use infinity::account::{FILE, Lookup, load_from};
+use infinity::account::{Account, FILE, Lookup, Secret, load_for, put};
 use infinity::code;
 use infinity::rooms::{Info, Stage};
 use infinity::run::{Infinity, Settings, Sign, Told};
@@ -140,17 +140,32 @@ fn a_new_player_signs_in_and_out() {
     assert_eq!((p.inf.me().name.as_str(), p.inf.sign_in()), ("Gil_7", code::OK));
     assert!(p.inf.me().avatar.is_empty() || p.inf.me().avatar.starts_with("https://"));
 
-    // Every game on this computer is signed in with that, and out again.
-    let file = folder("gil").join(FILE);
-    assert!(matches!(load_from(&file, &network().identity), Lookup::SignedIn(a) if a.name == "Gil_7"));
-    let s = Settings { accounts: Some(folder("gil")), ..network().settings("othergame", "x", &folder("gil-other")) };
-    let mut other =
-        Player { inf: Infinity::open(s).unwrap(), name: "gil".into(), log: Default::default(), told: vec![] };
-    other.until("signed in there too", |p| p.inf.me().online);
+    // This game is signed in with that, and no other: there the player is asked too.
+    let (file, identity) = (folder("gil").join(FILE), &network().identity);
+    let who = |game: &str| match load_for(&file, identity, game) {
+        Lookup::SignedIn(a) => a.name,
+        _ => String::new(),
+    };
+    assert_eq!((who(GAME).as_str(), who("othergame").as_str()), ("Gil_7", ""));
+    let open = |app_key: &str, data: &str| {
+        let s = Settings { accounts: Some(folder("gil")), ..network().settings(app_key, "x", &folder(data)) };
+        Player { inf: Infinity::open(s).unwrap(), name: "gil".into(), log: Default::default(), told: vec![] }
+    };
+    let mut other = open("app_othergame_01", "gil-other");
+    other.until("signed out there", |p| p.told.contains(&Told::Account));
+    assert_eq!(other.inf.me().sign, Sign::Out);
+    // The same game with its whole key, on its next start.
+    let mut again = open(&format!("app_{GAME}_01"), "gil-again");
+    again.until("signed in", |p| p.inf.me().online);
+    // A launcher signs somebody in for every game, and this one signs them out for itself.
+    let everywhere = Account { name: "Player-9".into(), secret: Secret::new(infinity_dev::PIN) };
+    put(&file, identity, &everywhere, false).unwrap();
+    for p in [&mut p, &mut other] {
+        p.until("the launcher's player", |p| p.inf.me().name == "Player-9" && p.inf.me().online);
+    }
     p.inf.sign_out();
     p.until("signed out", |p| p.inf.me().sign == Sign::Out);
-    other.until("signed out there too", |p| p.inf.me().sign == Sign::Out);
-    assert_eq!(load_from(&file, &network().identity), Lookup::SignedOut);
+    assert_eq!((who(GAME).as_str(), who("othergame").as_str()), ("", "Player-9"));
 }
 
 #[test]

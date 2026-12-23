@@ -117,6 +117,11 @@ impl Keyring {
         true
     }
 
+    /// The id the network keeps this game under.
+    pub fn kept<'a>(&'a self, game: &'a str) -> &'a str {
+        self.others.get(game).map_or(game, String::as_str)
+    }
+
     /// Who `token` says the player is, when it is made out to `audience` for `game` and good at `now` (Unix seconds).
     pub fn check(&mut self, token: &str, audience: &str, game: &str, now: u64) -> Result<Player, Bad> {
         let player = self.signed(token, audience, game)?;

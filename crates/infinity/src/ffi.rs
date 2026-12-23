@@ -52,7 +52,7 @@ const OWN_ACCOUNTS: u32 = 1;
 pub struct InfinityConfig {
     size: u32,
     flags: u32,
-    game: *const c_char,
+    app_key: *const c_char,
     version: *const c_char,
     data_folder: *const c_char,
     identity: *const c_char,
@@ -347,11 +347,11 @@ pub unsafe extern "C" fn infinity_open(config: *const InfinityConfig, out: *mut 
             return code::ARGUMENT;
         }
         let c = &*config;
-        let (Some(game), Some(version)) = (read(c.game), read(c.version)) else { return code::ARGUMENT };
+        let (Some(app_key), Some(version)) = (read(c.app_key), read(c.version)) else { return code::ARGUMENT };
 
         let log = log_of(c.log, c.user);
         let folder = read(c.data_folder).unwrap_or(".");
-        let mut settings = Settings::usual(game, version, folder.as_ref(), log);
+        let mut settings = Settings::usual(app_key, version, folder.as_ref(), log);
         settings.own_accounts = c.flags & OWN_ACCOUNTS != 0;
         let services = [
             (c.identity, &mut settings.identity),
@@ -1009,7 +1009,7 @@ mod tests {
     fn the_header_says_the_same() {
         let c = same! {
             "infinity.h"
-            InfinityConfig { size, flags, game, version, data_folder, identity, beholder, scores, log, user }
+            InfinityConfig { size, flags, app_key, version, data_folder, identity, beholder, scores, log, user }
             InfinityEvent { size, kind, error, peer, id, name, text }
             InfinityAccount { size, state, online, name, id, avatar_url, code, url, message }
             InfinityFriend { size, state, joinable, name, id, avatar_url, game, join }

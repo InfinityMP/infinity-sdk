@@ -26,6 +26,7 @@ impl Folder {
 
     fn config(&self, services: &str) -> Config {
         Config {
+            secret_key: String::new(),
             game: GAME.into(),
             version: "1.0.0".into(),
             address: format!("{AT}/"),
@@ -82,18 +83,117 @@ fn ask(s: &Seen) -> Value {
 fn the_key_is_made_once_and_never_shared_or_lost() {
     let f = Folder::new("key");
     let path = f.0.join("server.key");
-    let (key, lock) = own_key(&path).unwrap();
+    let (key, lock) = own_key(&path, None).unwrap();
     let copy = std::fs::read(&path).expect("a copy can be made while the server runs");
-    assert!(own_key(&path).unwrap_err().contains("another server is running with this key"));
+    assert!(own_key(&path, None).unwrap_err().contains("another server is running with this key"));
     drop(lock);
-    assert_eq!(own_key(&path).unwrap().0.to_bytes(), key.to_bytes());
+    assert_eq!(own_key(&path, None).unwrap().0.to_bytes(), key.to_bytes());
     std::fs::write(&path, "not a key").unwrap();
-    assert!(own_key(&path).is_err());
+    assert!(own_key(&path, None).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"not a key", "what is there is never written over");
     for kept in [copy, key.to_bytes().to_vec()] {
         std::fs::write(&path, kept).unwrap();
-        assert_eq!(own_key(&path).unwrap().0.to_bytes(), key.to_bytes());
+        assert_eq!(own_key(&path, None).unwrap().0.to_bytes(), key.to_bytes());
     }
+}
+
+/// The key from the app's page: it says the game, and nothing of it is kept or told.
+#[test]
+fn a_secret_key_is_the_server_s_key() {
+    let (f, seed) = (Folder::new("secret"), [9; 32]);
+    let secret_key = format!("secret_{GAME}_{}", URL.encode(seed));
+    let config =
+        |game: &str| Config { secret_key: secret_key.clone(), game: game.into(), ..f.config("http://127.0.0.1:9") };
+    let said = Arc::new(Mutex::new(Vec::<String>::new()));
+    let to = said.clone();
+    let log = Log::new(move |l| to.lock().unwrap().push(l.into()));
+    let s = Server::open(Config { log, ..config("") }).unwrap();
+    assert_eq!((s.shared.key.to_bytes(), s.shared.config.game.as_str()), (seed, GAME));
+    assert!(s.shared.config.secret_key.is_empty());
+    assert!(Server::open(config(GAME)).err().unwrap().contains("another server is running"), "from the same place");
+    drop(s);
+    assert_eq!(std::fs::read(f.0.join("server.key")).unwrap(), b"", "it is not written down");
+    assert!(!said.lock().unwrap().join("\n").contains(&secret_key[18..]));
+    let no = Server::open(config("othergame")).err().unwrap();
+    assert!(no.contains("of the game examplegame, and not of \"othergame\""), "{no}");
+    let no = Server::open(Config { secret_key: secret_key[..50].into(), ..config(GAME) }).err().unwrap();
+    assert!(no.contains("no server's secret key") && !no.contains(&secret_key[18..50]), "{no}");
+    // Nor when it stands in another's place.
+    for change in [
+        (|c, k| c.game = k) as fn(&mut Config, String),
+        |c, k| c.version = k + " ",
+        |c, k| c.address = k,
+        |c, k| c.secret_key = k + " again",
+    ] {
+        let mut c = f.config("http://127.0.0.1:9");
+        change(&mut c, secret_key.clone());
+        let no = Server::open(c).err().unwrap();
+        assert!(no.contains("secret key") && !no.contains(&secret_key[18..50]), "{no}");
+    }
+}
+
+/// Whoever runs a server hears why its players get no pass.
+#[test]
+fn a_server_the_network_does_not_know_is_told() {
+    let key = SigningKey::from_bytes(&[9; 32]);
+    let id = URL.encode(key.verifying_key().to_bytes());
+    let app = |state: &str, servers: &str, keys: Value| json!({"apps": [{"id": "other"}, {"id": GAME, "state": state, "servers": servers, "serverKeys": keys}]});
+    let why = |apps: &Value| unknown_there(apps, GAME, AT, &key).unwrap_or_default();
+    let ours = json!([{"publicKey": "AAAA"}, {"publicKey": id, "address": AT}]);
+    for good in [
+        app("public", "listed", ours.clone()),
+        app("test", "listed", json!([{"publicKey": id}])),
+        app("public", "listed", json!([{"publicKey": id, "address": AT.to_uppercase()}])),
+        app("public", "anyone", json!([])),
+        Value::Null,
+    ] {
+        assert_eq!(why(&good), "", "{good}");
+    }
+    assert!(why(&json!({"apps": []})).contains("has no app examplegame"));
+    for state in ["paused", "banned"] {
+        assert!(why(&app(state, "listed", ours.clone())).contains(state));
+    }
+    assert!(why(&app("public", "none", json!([]))).contains("has no servers"));
+    let no = why(&app("public", "listed", json!([{"publicKey": "AAAA"}])));
+    assert!(no.contains("not registered") && no.contains(AT) && no.contains(&id), "{no}");
+    let no = why(&app("public", "listed", json!([{"publicKey": id, "address": "https://old.example.net"}])));
+    assert!(no.contains("registered as https://old.example.net"), "{no}");
+}
+
+#[test]
+fn it_asks_whether_the_network_knows_it() {
+    let known = Arc::new(AtomicBool::new(false));
+    let its = known.clone();
+    let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
+        "GET /identity/v1/keys" => (200, keys("k1"), ""),
+        "GET /identity/v1/apps" if its.load(SeqCst) => {
+            (200, json!({"apps": [{"id": GAME, "state": "public", "servers": "anyone"}]}), "")
+        }
+        "GET /identity/v1/apps" => (200, json!({"apps": []}), ""),
+        _ => (200, json!({}), ""),
+    }));
+    let f = Folder::new("app");
+    let said = Arc::new(Mutex::new(Vec::<String>::new()));
+    let to = said.clone();
+    let log = Log::new(move |l| to.lock().unwrap().push(l.into()));
+    let s = Server::start(Config { log, ..f.config(&url) }, Pace { keys: Duration::from_millis(80), ..FAST }).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!seen.lock().unwrap().iter().any(|x| x.line.ends_with("/apps")), "one that is in no list may be anything");
+    assert_eq!(s.announce(Info { name: "x".into(), max: 4, ..Info::default() }), code::OK);
+    let count = |what: &str| said.lock().unwrap().iter().filter(|l| l.contains(what)).count();
+    until("the server's log says it", || count("has no app examplegame") == 1);
+    known.store(true, SeqCst);
+    until("and when it is put right", || count("knows this server now") == 1);
+    assert_eq!(count("has no app"), 1, "once, however often it is asked");
+    drop(s);
+    // One with a key from the app's page is a game's, listed or not.
+    known.store(false, SeqCst);
+    said.lock().unwrap().clear();
+    let to = said.clone();
+    let log = Log::new(move |l| to.lock().unwrap().push(l.into()));
+    let secret_key = format!("secret_{GAME}_{}", URL.encode([9; 32]));
+    let _s = Server::start(Config { log, secret_key, ..f.config(&url) }, FAST).unwrap();
+    until("it is asked for that one too", || count("has no app examplegame") == 1);
 }
 
 #[test]

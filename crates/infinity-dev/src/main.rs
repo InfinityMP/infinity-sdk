@@ -43,6 +43,11 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("infinity-dev")
 }
 
+/// Says for which game the network is: `pass` makes passes for that one.
+fn game_file() -> PathBuf {
+    folder().join("game")
+}
+
 /// The game's own leaderboards.
 const BOARDS: &str = "infinity-boards.toml";
 
@@ -81,6 +86,7 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
             }
             Err(e) => return Err(format!("{BOARDS}: {e}")),
         };
+        std::fs::write(game_file(), game).map_err(|e| e.to_string())?;
         println!("Infinity on this computer, for {game}.\n  players   {}", players.join(", "));
         println!("  identity  {}\n  beholder  {}\n  scores    {}", n.identity, n.beholder, n.scores);
         println!("\n{ATTRIBUTION}\n\nCtrl-C stops it.");
@@ -92,6 +98,7 @@ fn network(game: &str, lists: Lists, players: Vec<String>) -> Result<(), String>
         let _ = std::fs::remove_dir_all(accounts(&folder(), p));
     }
     let _ = std::fs::remove_dir_all(scores_folder(&folder()));
+    let _ = std::fs::remove_file(game_file());
     let _ = std::fs::remove_dir(folder());
     Ok(())
 }
@@ -120,7 +127,7 @@ fn running(player: &str) -> Result<Vec<(&'static str, String)>, String> {
 fn pass(player: &str, server: &str) -> Result<(), String> {
     let [identity, beholder, _, dir] = &running(player)?[..] else { unreachable!() };
     let s = Settings {
-        game: "pass".into(),
+        app_key: std::fs::read_to_string(game_file()).map_err(|e| format!("the network's game: {e}"))?,
         version: "1".into(),
         folder: PathBuf::from(&dir.1),
         identity: identity.1.clone(),

@@ -24,7 +24,7 @@ static int look_up(const char *address, Address *out) {
 }
 
 int main(int argc, char **argv) {
-    InfinityConfig config = {.size = sizeof config, .game = "examplegame", .version = "1.0.0", .data_folder = "."};
+    InfinityConfig config = {.size = sizeof config, .app_key = "examplegame", .version = "1.0.0", .data_folder = "."};
     Infinity *inf;
     char address[256] = "";
     int own = argc > 3, in = 0, sock = udp_open(0), found = 0;
