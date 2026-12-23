@@ -1087,8 +1087,11 @@ fn ask_scores(session: &Session, work: &scores::Work, ids: &[String]) -> Result<
         }
         scores::Work::Became(r) => (&r.at, Method::Get, format!("{}/results/{}", r.board, r.id), None),
         scores::Work::Rows(Ask { at, board, which, first, count }) => {
-            let (id, period) = board.split_once(':').unwrap_or((board, ""));
-            let part = format!("period={period}&first={first}&count={count}");
+            let mut part = format!("first={first}&count={count}");
+            let id = board.split_once(':').map_or(board.as_str(), |(id, period)| {
+                part = format!("period={period}&{part}");
+                id
+            });
             match which {
                 Which::All => (at, Method::Get, format!("{id}?{part}"), None),
                 Which::AroundMe => (at, Method::Get, format!("{id}?{part}&around=me"), None),

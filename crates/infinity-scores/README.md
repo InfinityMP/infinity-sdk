@@ -35,6 +35,13 @@ Everything is in `/var/lib/infinity-scores`: the database, and the service's key
 the gamertag and the results. Every night there is a copy of both in `backups`, kept 7 days; copy that folder to another
 machine too.
 
+**Names** come from players' own passes, or from the word of a server that `boards.toml` names, never from what other players report.
+So a player who leaves a match before it ends, and never came here before, has no line. Two players who make up a match can still give
+each other a result: for a board where that matters, let your servers have the word.
+
+**Friends:** when a player looks at their friends' lines, the service asks Identity which of them are friends, and keeps the answer in
+memory for two minutes.
+
 A player's results go with their account: the service asks Identity every hour whose accounts are gone, and forgets those a
 day later. Where more than a quarter of the players would go it forgets nobody and says so in its log.
 

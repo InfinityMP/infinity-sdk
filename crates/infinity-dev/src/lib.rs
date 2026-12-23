@@ -210,7 +210,8 @@ impl Network {
             ..Default::default()
         })?;
         let store = Store::in_memory().map_err(|e| e.to_string())?;
-        let service = Service::new(boards, store, &records, Box::new(move |pass| who.check(pass)));
+        let friends = infinity_scores::friends::identity(&identity);
+        let service = Service::new(boards, store, &records, Box::new(move |pass| who.check(pass)), friends);
         tokio::spawn(service.clone().decide());
         serve(listener, service.clone().router());
         let (boards, run) = (service, tokio::runtime::Handle::current());

@@ -55,7 +55,7 @@ fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), Stri
     let set = |name: &str, usual: &str| std::env::var(name).unwrap_or_else(|_| usual.into());
     let (boards, store) = (boards(file)?, store(folder)?);
     let identity = set("INFINITY_IDENTITY", infinity::IDENTITY);
-    let gone = infinity_scores::gone::identity(&identity);
+    let (gone, friends) = (infinity_scores::gone::identity(&identity), infinity_scores::friends::identity(&identity));
     // The service knows its players as any game's server does.
     let players = Server::open(Config {
         game: boards.game.clone(),
@@ -68,7 +68,7 @@ fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), Stri
         log: infinity::Log::new(|line| println!("{line}")),
         ..Config::default()
     })?;
-    let service = Service::new(boards, store, address, Box::new(move |pass| players.check(pass)));
+    let service = Service::new(boards, store, address, Box::new(move |pass| players.check(pass)), friends);
     let game = service.game().to_string();
     let run = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     run.block_on(async {

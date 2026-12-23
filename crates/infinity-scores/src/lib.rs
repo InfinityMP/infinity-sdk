@@ -7,9 +7,11 @@
 //! - [`matches`]: what the players of a match agree on. It is kept in memory: who played with whom is never written down;
 //! - [`store`]: the scores, in one SQLite file;
 //! - [`gone`]: the results of a deleted account go too;
+//! - [`friends`]: a player sees their friends' lines, and who those are;
 //! - [`http`]: the requests.
 
 pub mod boards;
+pub mod friends;
 pub mod gone;
 pub mod http;
 pub mod matches;

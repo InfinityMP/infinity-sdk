@@ -92,7 +92,8 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         let line = |id: &String| (id.clone(), Line { name: id.clone(), score: Score::default() });
         store.count(boards.get("b").unwrap(), "1", &who.iter().map(line).collect::<Told>(), NOW).unwrap();
-        Service::new(boards, store, "https://scores.example.net", Box::new(|_| Err(code::REFUSED)))
+        let nobody = Arc::new(|_: &str, _: &[String]| Ok(Vec::new()));
+        Service::new(boards, store, "https://scores.example.net", Box::new(|_| Err(code::REFUSED)), nobody)
     }
 
     fn names(all: &[&str]) -> Vec<String> {

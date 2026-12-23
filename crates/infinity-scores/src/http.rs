@@ -6,29 +6,32 @@
 //! | --- | --- |
 //! | `GET /v1/boards` | the boards; with `top=1`, each with its first line |
 //! | `GET /v1/boards/<board>?period=month&first=1&count=10` | lines from this one on; with `around=me`, those around the player |
-//! | `POST /v1/boards/<board>/among` `{"ids"}` | the same of the lines of these accounts |
+//! | `POST /v1/boards/<board>/among` `{"ids"}` | the same of the lines of those of these accounts who are the player's friends |
 //! | `GET /v1/players/<gamertag>` | a player's places |
 //! | `POST /v1/boards/<board>/results` `{"match","lines"}` | how a match ended, from a player |
 //! | `GET /v1/boards/<board>/results/<match>` | what became of it |
 //! | `POST /v1/boards/<board>/server-results` | the same from a server, signed |
 //!
-//! A line of a result is `{"id","name","value","also":[…],"info":"<base64>"}`.
+//! A line of a result is `{"id","name","value","also":[…],"info":"<base64>"}`. Only a server's word is taken for a name: players
+//! are called what their own passes say.
 
 use crate::boards::{Board, Boards, Missing, Word};
+use crate::friends::{Ask, Friends};
 use crate::matches::{Busy, Key, Line, MOST_LINES, Matches, Told, Verdict};
 use crate::store::{At, Row, Store};
 use crate::{ALSO, INFO, MOST, Score, unix};
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use infinity::account::name_ok;
+use infinity::code;
 use infinity::token::Player;
-use infinity::{code, own};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -59,14 +62,20 @@ pub type Check = Box<dyn Fn(&str) -> Result<Player, i32> + Send + Sync>;
 pub struct Service {
     boards: Boards,
     store: Mutex<Store>,
+    /// The same store for those who only read, so that they and a match that ends don't wait for each other. None: it is
+    /// in memory, and there is one.
+    reads: Option<Mutex<Store>>,
     check: Check,
+    /// Who asks whose friends these are, and what is known of it.
+    pub(crate) who_are: Ask,
+    pub(crate) friends: Mutex<HashMap<String, Friends>>,
     /// This service's address: what the passes and signatures are for.
     address: String,
     matches: Mutex<Matches>,
     asked: Mutex<HashMap<(&'static str, String), Left>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -76,6 +85,10 @@ pub(crate) struct No(StatusCode, &'static str, u32);
 impl No {
     fn bad(code: &'static str) -> No {
         No(StatusCode::BAD_REQUEST, code, 0)
+    }
+
+    pub(crate) fn busy() -> No {
+        No(StatusCode::SERVICE_UNAVAILABLE, "BUSY", 5)
     }
 }
 
@@ -93,11 +106,18 @@ impl IntoResponse for No {
 type Answer = Result<Json<Value>, No>;
 
 impl Service {
-    pub fn new(boards: Boards, store: Store, address: &str, check: Check) -> Arc<Service> {
+    pub fn new(boards: Boards, store: Store, address: &str, check: Check, who_are: Ask) -> Arc<Service> {
+        let reads = store.reader().unwrap_or_else(|e| {
+            eprintln!("infinity-scores: store: {e}");
+            None
+        });
         Arc::new(Service {
             boards,
+            reads: reads.map(Mutex::new),
             store: Mutex::new(store),
             check,
+            who_are,
+            friends: Mutex::default(),
             address: address.trim_end_matches('/').into(),
             matches: Mutex::default(),
             asked: Mutex::default(),
@@ -125,9 +145,8 @@ impl Service {
 
     /// The player who asks. The name is theirs by now.
     async fn who(self: &Arc<Service>, h: &HeaderMap, limit: Limit) -> Result<Player, No> {
-        let pass = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-        let player = (self.check)(pass.unwrap_or_default()).map_err(|e| match e {
-            code::WAIT => No(StatusCode::SERVICE_UNAVAILABLE, "BUSY", 5),
+        let player = (self.check)(pass(h)).map_err(|e| match e {
+            code::WAIT => No::busy(),
             _ => No(StatusCode::UNAUTHORIZED, "TOKEN_INVALID", 0),
         })?;
         self.within(limit, &player.id)?;
@@ -144,20 +163,22 @@ impl Service {
         self.within(READS, &network(from, h)).map(|()| None)
     }
 
+    /// Reads in the store, as [`Service::stored`].
+    async fn read<T: Send + 'static>(
+        self: &Arc<Service>,
+        work: impl FnOnce(&Store) -> crate::store::Result<T> + Send + 'static,
+    ) -> Result<T, No> {
+        let its = self.clone();
+        worked(tokio::task::spawn_blocking(move || work(&lock(its.reads.as_ref().unwrap_or(&its.store))))).await
+    }
+
     /// The store's work, away from the threads that serve everybody.
     pub(crate) async fn stored<T: Send + 'static>(
         self: &Arc<Service>,
         work: impl FnOnce(&mut Store) -> crate::store::Result<T> + Send + 'static,
     ) -> Result<T, No> {
         let its = self.clone();
-        match tokio::task::spawn_blocking(move || work(&mut lock(&its.store))).await {
-            Ok(Ok(done)) => Ok(done),
-            Ok(Err(e)) => {
-                eprintln!("infinity-scores: store: {e}");
-                Err(No(StatusCode::INTERNAL_SERVER_ERROR, "STORE", 30))
-            }
-            Err(_) => Err(No(StatusCode::INTERNAL_SERVER_ERROR, "STORE", 30)),
-        }
+        worked(tokio::task::spawn_blocking(move || work(&mut lock(&its.store)))).await
     }
 
     /// The board that takes this result, whose word it takes, and what it says.
@@ -176,7 +197,7 @@ impl Service {
         let mut lines = Told::new();
         for l in r.lines {
             let info = B64.decode(&l.info).ok().filter(|i| i.len() <= INFO).ok_or(No::bad("INFO"))?;
-            if !id_ok(&l.id, 63) || !name_ok(&l.name) || l.also.len() > ALSO {
+            if !id_ok(&l.id, 63) || (b.word == Word::Server && !name_ok(&l.name)) || l.also.len() > ALSO {
                 return Err(No::bad("LINES"));
             }
             let possible = |n: &i64| (-MOST..=MOST).contains(n);
@@ -219,6 +240,7 @@ impl Service {
             .route("/v1/boards/:board/server-results", post(server_result))
             .route("/v1/players/:name", get(player))
             .layer(DefaultBodyLimit::max(64 * 1024))
+            .layer(from_fn(open))
             .with_state(self)
     }
 
@@ -237,6 +259,33 @@ impl Service {
             }
         }
     }
+}
+
+/// Any web page may read what everybody gets, a refusal too. With a pass the answer is another one.
+async fn open(asked: Request, next: Next) -> Response {
+    let everybody = !asked.headers().contains_key(header::AUTHORIZATION);
+    let mut r = next.run(asked).await;
+    r.headers_mut().insert(header::VARY, HeaderValue::from_static("Authorization"));
+    if everybody {
+        r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    }
+    r
+}
+
+/// The pass somebody brought, or nothing.
+fn pass(h: &HeaderMap) -> &str {
+    let said = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    said.and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()
+}
+
+/// What became of the store's work.
+async fn worked<T>(work: tokio::task::JoinHandle<crate::store::Result<T>>) -> Result<T, No> {
+    match work.await {
+        Ok(Ok(done)) => return Ok(done),
+        Ok(Err(e)) => eprintln!("infinity-scores: store: {e}"),
+        Err(e) => eprintln!("infinity-scores: store: {e}"),
+    }
+    Err(No(StatusCode::INTERNAL_SERVER_ERROR, "STORE", 30))
 }
 
 impl From<Missing> for No {
@@ -306,9 +355,12 @@ fn answer(v: Verdict) -> Json<Value> {
 async fn result(State(s): State<Arc<Service>>, Path(board): Path<String>, h: HeaderMap, body: Bytes) -> Answer {
     let me = s.who(&h, RESULTS).await?;
     let (b, mut told) = s.result(&board, &body)?;
-    let Some(mine) = told.lines.get_mut(&me.id) else { return Err(No::bad("NOT_IN_MATCH")) };
-    // Nobody else knows better.
-    mine.name = me.name;
+    if !told.lines.contains_key(&me.id) {
+        return Err(No::bad("NOT_IN_MATCH"));
+    }
+    for (who, line) in &mut told.lines {
+        line.name = if *who == me.id { me.name.clone() } else { String::new() };
+    }
     match b.word {
         Word::Server => Err(No(StatusCode::FORBIDDEN, "SERVER_ONLY", 0)),
         Word::Players if told.lines.len() < 2 => Err(No::bad("ALONE")),
@@ -348,11 +400,7 @@ async fn server_result(State(s): State<Arc<Service>>, Path(board): Path<String>,
     if !b.servers.iter().any(|known| *known == id || known == "*") {
         return Err(No(StatusCode::FORBIDDEN, "UNKNOWN_SERVER", 0));
     }
-    // It has the names from their passes. Its own accounts are named as they like.
-    let infinity_s = told.lines.iter().filter(|(id, _)| !id.starts_with(own::ID));
-    let names: Vec<_> = infinity_s.map(|(id, l)| (id.clone(), l.name.clone())).collect();
-    s.stored(move |s| names.iter().try_for_each(|(id, name)| s.named(id, name, unix()))).await?;
-    // Two servers may count their matches alike.
+    // It has the names from their passes. Two servers may count their matches alike.
     s.count(b, &format!("{id}/{}", told.id), told.lines).await?;
     Ok(Json(json!({"state": "counts"})))
 }
@@ -378,13 +426,10 @@ impl Which {
     }
 }
 
-/// An answer to somebody who reads. What everybody gets may be a minute old, and be read by any web page.
+/// An answer to somebody who reads. What everybody gets may be a minute old.
 fn told(v: Value, reader: &Option<Player>) -> Response {
-    if reader.is_some() {
-        return ([(header::CACHE_CONTROL, "private, no-store")], Json(v)).into_response();
-    }
-    let head = [(header::CACHE_CONTROL, "public, max-age=60"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")];
-    (head, Json(v)).into_response()
+    let kept = if reader.is_some() { "private, no-store" } else { "public, max-age=60" };
+    ([(header::CACHE_CONTROL, kept)], Json(v)).into_response()
 }
 
 fn lines(rows: &[Row], total: u32, reader: &Option<Player>) -> Response {
@@ -403,7 +448,7 @@ async fn boards(
     if q.top == 0 {
         return Ok(told(json!({"boards": all.iter().map(Board::json).collect::<Vec<_>>()}), &reader));
     }
-    let with_top = move |s: &mut Store| {
+    let with_top = move |s: &Store| {
         let one = |b: &Board| {
             let period = b.periods[0].name(unix());
             let first = s.rows(At { board: &b.id, period: &period }, 0, 1)?;
@@ -413,7 +458,7 @@ async fn boards(
         };
         all.iter().map(one).collect::<crate::store::Result<Vec<Value>>>()
     };
-    Ok(told(json!({"boards": s.stored(with_top).await?}), &reader))
+    Ok(told(json!({"boards": s.read(with_top).await?}), &reader))
 }
 
 async fn rows(
@@ -428,7 +473,7 @@ async fn rows(
     let (b, period) = s.boards.find(&board, &q.period, unix())?;
     let (id, (skip, count)) = (b.id.clone(), q.part());
     let around = reader.as_ref().filter(|_| !q.around.is_empty()).map(|p| p.id.clone());
-    let some = move |s: &mut Store| {
+    let some = move |s: &Store| {
         let at = At { board: &id, period: &period };
         let rows = match around {
             Some(me) => s.around(at, &me, count)?.unwrap_or_default(),
@@ -436,7 +481,7 @@ async fn rows(
         };
         Ok((rows, s.total(at)?))
     };
-    let (rows, total) = s.stored(some).await?;
+    let (rows, total) = s.read(some).await?;
     Ok(lines(&rows, total, &reader))
 }
 
@@ -459,8 +504,9 @@ async fn among(
         return Err(No::bad("TOO_MANY"));
     }
     let (id, (skip, count)) = (b.id.clone(), q.part());
-    let some = move |s: &mut Store| s.among(At { board: &id, period: &period }, &a.ids, skip, count);
-    let (rows, total) = s.stored(some).await?;
+    let ids = s.theirs(&me.id, pass(&h), a.ids).await?;
+    let some = move |s: &Store| s.among(At { board: &id, period: &period }, &ids, skip, count);
+    let (rows, total) = s.read(some).await?;
     Ok(lines(&rows, total, &Some(me)))
 }
 
@@ -472,7 +518,7 @@ async fn player(
 ) -> Result<Response, No> {
     let reader = s.reader(&h, from).await?;
     let all = s.boards.all.clone();
-    let career = move |s: &mut Store| {
+    let career = move |s: &Store| {
         let Some((id, name)) = s.who_is(&name)? else { return Ok(None) };
         let (mut places, now) = (Vec::new(), unix());
         for (b, p) in all.iter().flat_map(|b| b.periods.iter().map(move |p| (b, p))) {
@@ -485,6 +531,6 @@ async fn player(
         }
         Ok(Some(json!({"name": name, "places": places})))
     };
-    let career = s.stored(career).await?.ok_or(No(StatusCode::NOT_FOUND, "NO_PLAYER", 0))?;
+    let career = s.read(career).await?.ok_or(No(StatusCode::NOT_FOUND, "NO_PLAYER", 0))?;
     Ok(told(career, &reader))
 }

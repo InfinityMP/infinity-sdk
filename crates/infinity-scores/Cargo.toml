@@ -1,13 +1,13 @@
-# The network's leaderboards: one service for every game. Not part of a game.
+# A ready-made records server for one game, for whoever wants to run it. Not part of a game.
 [package]
 name = "infinity-scores"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
 publish.workspace = true
-# Not MIT like the SDK: it is one of the network's servers (LICENSE here).
+# Not MIT like the SDK: it is a server (LICENSE here).
 license = "AGPL-3.0-or-later"
-description = "Leaderboards for every game on the network."
+description = "A ready-made server for one game's leaderboards."
 
 [dependencies]
 infinity.workspace = true

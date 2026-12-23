@@ -24,11 +24,13 @@ don't know, so you may say more than what is here.
 ```
 
 - The first board is the one that is shown first. At most 500.
-- `id` is 1 to 32 lower-case letters, digits and dashes. It stays the same for ever; `title` may change.
+- `id` is 1 to 32 lower-case letters, digits and dashes. It stays the same for ever; `title` may change. Titles, those of groups and
+  columns too, have 48 characters at most: what is longer is cut.
 - `group` (optional) puts boards together under one heading: the tracks of a game, its modes.
 - `columns`: what the numbers of a line are. The first is its `value`, the next ones are `also`, in that order; 5 in all. `unit` is
   `number`, which it is when it isn't there, or `ms`: a time in milliseconds, shown as `1:23.456`, and from an hour on as `1:30:00`.
-- `periods`: what the board is kept for. `ever`, `month` and `week`, in the order in which you want them shown. Months and weeks (ISO
+- `periods`: what the board is kept for. `ever`, `month` and `week`, in the order in which you want them shown; `ever` alone when it
+  isn't there. Months and weeks (ISO
   8601, from Monday) begin at midnight UTC.
 - `"checked":false` (optional) says that nobody could check these results: players reported their own, alone. It is shown beside the
   board.
@@ -44,10 +46,10 @@ all tracks takes one request.
 {"lines":[{"place":1,"name":"Peppy","value":120,"also":[34],"note":"B+","at":1800000000}],"total":431}
 ```
 
-- `period` is one of the board's, or `last-month` or `last-week`, or one by its name: `2026-11`, `2026-w48`. Without it: the board's
-  first.
+- `period` is one of the board's, or `last-month` or `last-week`, or one by its name: `2026-11`, `2026-w48`. Without it, or when it is
+  empty: the board's first.
 - `first` is the line to begin with, 1 when it isn't there. `count` is 10 when it isn't there, and 100 at most.
-- `place`: 1 is the best. Players with the same value share a place.
+- `place`: 1 is the best. Players with the same value share a place, and the next one counts all of them: 1, 2, 2, 4.
 - `name` is the gamertag. It is empty while the server doesn't know the player's new one: see "Names" below.
 - `value` and `also` are whole numbers, up to 2^53 either way. A number that has no column isn't shown.
 - `note` (optional) is a short text to show beside the value, 32 characters at most: a grade, a car.
@@ -63,7 +65,9 @@ A period nobody has played in yet is an empty list, not an error.
 - `?around=me&count=11` gives the lines around the player's, with theirs in the middle, or none when they have none;
 - `POST ADDRESS/v1/boards/<id>/among?period=month&first=1&count=50` `{"ids":["<uid>",…]}` gives the lines of those accounts alone, at most
   500 of them, with their places on the whole board; `total` is how many of them have one. Games ask it for the player's friends, whose
-  accounts they know from Identity.
+  accounts they know from Identity. **Answer only for the player and their friends**, and leave out everybody else: whoever has seen an
+  account id could otherwise ask which gamertag it has by now. [Identity says](protocol.md#5-know-which-of-your-players-are-friends)
+  which of the `ids` are friends of the one who brought the pass.
 
 Leave these out if you like: answer `404`.
 
@@ -83,13 +87,19 @@ Leave these out if you like: answer `404`.
 - `places`: where the player stands on your leaderboards by now, with what their line there says. `of` is that board's `total`.
 - `facts` (optional): whatever else you want to show of them, in this order; 64 at most. Each has a `title`, and a `value` with a `unit`
   as above, or a `text` of 48 characters at most. `group` (optional) puts them under one heading.
+- `name` is their gamertag as it is written, and always there.
 - A player you know nothing of is `404 NO_PLAYER`.
+
+A career belongs to whoever had that gamertag when they last came to your server. After somebody takes another one, that may be out of
+date for a while: whoever has to know for certain who a player is checks their pass.
 
 ## Names, and what never goes out
 
 - **Show gamertags and nothing else that tells who somebody is.** No account ids (`uid`), no Discord names or ids, no addresses.
 - Keep everything under the pass's `uid`, never under the name: a player can take another gamertag. Take the new name from the next pass
   they bring.
+- **Take a name from a pass and from nothing else.** What other players' games report about somebody may be made up. Keep nothing of an
+  account that never came to you with a pass.
 - A gamertag belongs to one player at a time. When somebody brings a pass with a name that you have for another account, that account's
   name is out of date: show it as empty until its player comes back, and find the newcomer under it.
 - **Deleted accounts.** What you keep of a player goes within 30 days of the end of their account. Ask now and then, at best every day:
@@ -103,8 +113,10 @@ An error is `{"error":{"code":"NO_BOARD"}}` with its HTTP status: `404 NO_BOARD`
 the board isn't kept for, `404 NO_PLAYER`, `401 TOKEN_INVALID` for a pass that isn't good.
 
 Limit how often one address may ask, and allow at least 60 questions a minute. Say `429` with `Retry-After` beyond that. An answer to
-somebody without a pass may be a minute old: `Cache-Control: max-age=60`. Give it `Access-Control-Allow-Origin: *` too, so that a
-web page can ask you itself. Launchers ask when a page opens, and keep the last answer
-for when your server is off.
+somebody without a pass may be a minute old: `Cache-Control: public, max-age=60`. Give it, and an error, `Access-Control-Allow-Origin: *`
+too, so that a web page can ask you itself. If you answer somebody with a pass otherwise, add `Vary: Authorization`.
+
+Answer within a few seconds, all of it: a launcher does not wait for longer, and takes no more than 1 MB. It asks when a page opens, and
+may show the last answer, with a word that it is old, while your server is off.
 
 A server that answers `404` to `/v1/boards` has none of this, and nothing is shown for it.

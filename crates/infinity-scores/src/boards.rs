@@ -130,6 +130,10 @@ pub enum Missing {
     Period,
 }
 
+/// The most boards, and characters of a title, that everybody shows (`docs/records.md`).
+const MOST_BOARDS: usize = 500;
+const MOST_TITLE: usize = 48;
+
 fn id_ok(id: &str) -> bool {
     let good = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     (1..=32).contains(&id.len()) && id.bytes().all(good)
@@ -155,6 +159,10 @@ impl Boards {
             if !id_ok(&b.id) {
                 return wrong(IDS);
             }
+            let long = |title: &str| title.chars().count() > MOST_TITLE;
+            if long(&b.title) || long(&b.group) || b.columns.iter().any(|c| long(&c.title)) {
+                return wrong("its title, its group and its columns' titles have 48 characters at most");
+            }
             if b.columns.len() > 1 + ALSO {
                 return wrong("a line has five numbers at most, so a board has five columns");
             }
@@ -174,6 +182,9 @@ impl Boards {
                 b.columns = vec![Column { title: b.title.clone(), unit: Unit::Number }];
             }
             all.push(b);
+        }
+        if all.len() > MOST_BOARDS {
+            return Err(format!("{} boards: 500 at most", all.len()));
         }
         Ok(Boards { game, all })
     }
@@ -304,6 +315,13 @@ mod tests {
         assert_eq!(b.find("deaths", "", NOW).unwrap_err(), Missing::Board);
         let shown = json!({"id": "kills", "title": "kills", "columns": [{"title": "kills", "unit": "number"}], "periods": ["ever", "month"]});
         assert_eq!(b.all[0].json(), shown, "what the file leaves out");
+        let long = |n: usize| format!("title = \"{}\"", "\u{e9}".repeat(n));
+        assert!(Boards::read(&text(&long(48))).is_ok() && Boards::read(&text(&long(49))).is_err());
+        let many = |n: usize| {
+            "game = \"g\"\n".to_string()
+                + &(0..n).map(|n| one("").replace("kills", &format!("b{n}"))).collect::<String>()
+        };
+        assert!(Boards::read(&many(500)).is_ok() && Boards::read(&many(501)).is_err());
         let six = format!("columns = [{}]", "{ title = \"a\" },".repeat(6));
         let (twice, nobodys) = (text("") + &one(""), one(""));
         let more = ["periods = []", "servers = [\"*\"]", "typo = 1", &six].map(text);
