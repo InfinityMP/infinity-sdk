@@ -2,7 +2,7 @@
 //! Whole rooms, with a made-up network and a clock of its own: nothing here leaves the process, and nothing waits.
 
 use super::*;
-use crate::token::tests::{ISS, ring, sign};
+use crate::token::tests::{GAME, ISS, ring, sign};
 use beholder_client::engine::{IncomingJoin, JoinAnswer};
 use serde_json::json;
 
@@ -671,7 +671,7 @@ fn a_server_s_pass_comes_with_an_event() {
     assert_eq!(w.take_events(0), [told]);
     let now = w.now(0);
     let Got::Pass(p) = w.players[0].rooms.server_pass(server, now) else { panic!() };
-    assert_eq!(ring(&w.key).check(&p, server, UNIX).unwrap().name, "Ann");
+    assert_eq!(ring(&w.key).check(&p, server, GAME, UNIX).unwrap().name, "Ann");
 }
 
 #[test]

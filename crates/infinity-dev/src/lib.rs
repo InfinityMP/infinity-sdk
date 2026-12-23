@@ -26,7 +26,7 @@ pub const ATTRIBUTION: &str =
 /// The players there are, unless others are asked for.
 pub const PLAYERS: [&str; 4] = ["Ann", "Bob", "Cid", "Dan"];
 /// Every made-up player's PIN. It is worth nothing anywhere else.
-const PIN: &str = "246810";
+pub const PIN: &str = "246810";
 
 /// Where it listens. 0: wherever there is room.
 #[derive(Clone, Copy, Debug, Default)]
@@ -201,7 +201,7 @@ impl Network {
             ..Default::default()
         })?;
         let store = Store::in_memory().map_err(|e| e.to_string())?;
-        let service = Service::new(boards, store, &scores, Box::new(move |pass| who.check(pass)));
+        let service = Service::new(boards, store, &scores, Box::new(move |pass, game| who.check_for(pass, game)));
         tokio::spawn(service.clone().decide());
         serve(listener, service.router());
         Ok(Network { identity, beholder, scores, folder: folder.into(), accounts, _ports: held })

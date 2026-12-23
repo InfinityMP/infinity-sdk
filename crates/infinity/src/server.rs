@@ -7,7 +7,7 @@
 //! server that starts while the network is down lets players in too.
 
 use crate::flood::Flood;
-use crate::http::{Http, Method, QUICK};
+use crate::http::{Http, Method, QUICK, Reply};
 use crate::listing::DATA;
 use crate::own::{self, Accounts, No};
 use crate::scores::{LINES, Line, board_ok, once};
@@ -49,8 +49,10 @@ const PACE: Pace = Pace {
 /// The most passes in one question, and questions at a time: the network takes 30 a minute.
 const PASSES: usize = 32;
 const QUESTIONS: usize = 12;
-/// The most players whose friends are asked for in a row, and the most friends of one.
+/// The most players whose friends are asked for in a row, and the most who may be them in one question.
 const ASKED: usize = 16;
+const AMONG: usize = 400;
+/// The most friends of one, at a network that names them all.
 const FRIENDS: usize = 500;
 /// Passes made before the network said no to a player are worth nothing. None is good for longer than this.
 const REMEMBER: u64 = 24 * 3600;
@@ -240,7 +242,7 @@ impl Shared {
             return Err(r.why());
         }
         self.lock().keys = Some(Instant::now());
-        let keep = json!({"identity": canonical(&self.config.identity), "keys": r.body["keys"]});
+        let keep = json!({"identity": canonical(&self.config.identity), "keys": r.body["keys"], "gameAliases": r.body["gameAliases"]});
         let _ = std::fs::write(self.keys_file(), keep.to_string());
         Ok(())
     }
@@ -292,27 +294,56 @@ impl Shared {
         let s = self.lock();
         let new = s.seated.values().filter(|p| p.ask).take(ASKED);
         let new: Vec<_> = new.map(|p| (p.player.id.clone(), p.pass.clone())).collect();
+        let here = s.seated.values().filter(|p| !p.player.own());
+        let here: Vec<_> = here.map(|p| p.player.id.clone()).collect();
         drop(s);
-        let url = format!("{}/identity/v1/friends/names", base(&self.config.identity));
         for (id, pass) in new {
-            let r = http.send(Method::Get, &url, &[("Authorization", &format!("Bearer {pass}"))], None, QUICK)?;
-            if r.status == 429 || r.status >= 500 {
-                return Err(r.why());
-            }
-            let all = r.body["friendAccounts"].as_array().map_or(&[][..], Vec::as_slice);
-            let all = all.iter().take(FRIENDS).filter_map(|f| Some(clean(f["uid"].as_str()?, 63))).collect();
+            let friends = self.friends_among(http, &pass, &here)?;
             // Not for one who came in anew while we asked: their new pass is asked with next.
             if let Some(p) = self.lock().seated.get_mut(&id).filter(|p| p.pass == pass) {
                 p.ask = false;
                 // A pass that ran out before the network answered says nothing.
-                if r.ok() {
-                    p.friends = Some((Instant::now(), all));
+                if let Some(friends) = friends {
+                    p.friends = Some((Instant::now(), friends));
                 }
             }
         }
         Ok(())
     }
 
+    /// Which of those here are friends of the one who brought this pass. Who comes in later is asked about then, and theirs
+    /// is the later word. None: the network does not say.
+    fn friends_among(&self, http: &Http, pass: &str, here: &[String]) -> Result<Option<Vec<String>>, String> {
+        let at = |what: &str| format!("{}/identity/v1/{what}", base(&self.config.identity));
+        let read = |r: Reply, list: &str, id: fn(&Value) -> Option<&str>| {
+            if r.status == 429 || r.status >= 500 {
+                return Err(r.why());
+            }
+            let all = r.body[list].as_array().map_or(&[][..], Vec::as_slice).iter().take(FRIENDS);
+            Ok(r.ok().then(|| all.filter_map(|f| Some(clean(id(f)?, 63))).collect::<Vec<_>>()))
+        };
+        let mut friends = Vec::new();
+        for some in here.chunks(AMONG) {
+            let body = json!({"token": pass, "among": some}).to_string();
+            let r = http.send(Method::Post, &at("seats/friends"), &[], Some(body.as_bytes()), QUICK)?;
+            if r.status == 404 {
+                // A network from before that question names all of them.
+                let r = http.send(
+                    Method::Get,
+                    &at("friends/names"),
+                    &[("Authorization", &format!("Bearer {pass}"))],
+                    None,
+                    QUICK,
+                )?;
+                return read(r, "friendAccounts", |f| f["uid"].as_str());
+            }
+            match read(r, "friends", Value::as_str)? {
+                Some(them) => friends.extend(them),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(friends))
+    }
     fn ask_beholder(&self, http: &Http, what: &str, body: &[u8], wait: Duration) -> Result<(), String> {
         let game = &self.config.game;
         let url = format!("{}/v2/{game}/{what}", self.config.beholder.trim_end_matches('/'));
@@ -550,8 +581,13 @@ impl Server {
         if own::is_own(pass) {
             self.own(|a, at| a.check(pass, at, unix(), Instant::now()))
         } else {
-            self.read(pass, unix())
+            self.read(pass, &self.shared.config.game, unix())
         }
+    }
+
+    /// [`Server::check`] for a service of more than one game, as the leaderboards are: the pass has to be good in `game`.
+    pub fn check_for(&self, pass: &str, game: &str) -> Result<Player, i32> {
+        self.read(pass, game, unix())
     }
 
     /// Asks the server's own accounts something, with the server's address.
@@ -591,10 +627,10 @@ impl Server {
         code::OK
     }
 
-    fn read(&self, pass: &str, now: u64) -> Result<Player, i32> {
+    fn read(&self, pass: &str, game: &str, now: u64) -> Result<Player, i32> {
         let mut ring = self.shared.ring();
         let first = !ring.missed;
-        let r = ring.check(pass, &self.shared.config.address, now);
+        let r = ring.check(pass, &self.shared.config.address, game, now);
         let wake = first && ring.missed;
         drop(ring);
         if wake {
@@ -621,7 +657,10 @@ impl Server {
         // It was good a moment ago, when it was checked: it may be out of date by now.
         let player = match own::is_own(pass) {
             true => self.own(|a, at| a.whose(pass, at).ok_or(No::Bad)).ok(),
-            false => self.shared.ring().signed(pass, &self.shared.config.address).ok(),
+            false => {
+                let c = &self.shared.config;
+                self.shared.ring().signed(pass, &c.address, &c.game).ok()
+            }
         };
         let Some(player) = player else { return code::REFUSED };
         self.shared.lock().sit(player, pass.into());

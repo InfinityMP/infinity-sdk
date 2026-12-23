@@ -19,10 +19,23 @@ fn talk(host: &mut Player, guest: &mut Player, relayed: bool) {
     assert!(!h[0].id.is_empty() && h[0].id != g[0].id);
     assert_eq!((h[0].relayed, g[0].relayed), (relayed, relayed));
     let long: Vec<u8> = (0..8192).map(|n| (n * 13) as u8).collect();
-    assert_eq!(host.inf.with(|r, _| r.send(0, &long)), code::OK);
-    assert_eq!(guest.receive(), (1, long));
-    assert_eq!(guest.inf.with(|r, _| r.send(1, b"thanks")), code::OK);
-    assert_eq!(host.receive(), (2, b"thanks".to_vec()));
+    assert_eq!(hears(host, 0, &long, guest), (1, long));
+    assert_eq!(hears(guest, 1, b"thanks", host), (2, b"thanks".to_vec()));
+}
+
+/// What arrives of `data`, and from whom. Packets may be lost, so it is said again, as a game does.
+fn hears(from: &Player, peer: u32, data: &[u8], to: &Player) -> (u32, Vec<u8>) {
+    for _ in 0..50 {
+        assert_eq!(from.inf.with(|r, _| r.send(peer, data)), code::OK);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) {
+            if let Some(d) = to.inf.with(|r, _| r.receive()) {
+                return d;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    panic!("{} heard nothing", to.name);
 }
 
 #[test]
@@ -159,9 +172,9 @@ fn a_server_gets_a_pass_it_can_check() {
     let mut ring = infinity::token::Keyring::new(&network().identity);
     assert!(ring.fill(&keys));
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let who = ring.check(&pass, server, unix).unwrap();
+    let who = ring.check(&pass, server, GAME, unix).unwrap();
     assert_eq!((who.name, who.id), (ann.name.clone(), ann.inf.me().id));
-    assert!(ring.check(&pass, "https://other.example.net", unix).is_err());
+    assert!(ring.check(&pass, "https://other.example.net", GAME, unix).is_err());
 }
 
 #[test]

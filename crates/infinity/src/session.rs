@@ -87,6 +87,8 @@ pub struct Signed {
     token: String,
     pub name: String,
     pub number: u64,
+    /// The service makes passes out to one game when asked to. One from before that takes no question that names a game.
+    for_a_game: bool,
 }
 
 #[derive(Default)]
@@ -109,6 +111,8 @@ pub struct Session {
     log: Log,
     http: Http,
     base: String,
+    /// What its passes are good for.
+    game: String,
     /// Reads the shared store.
     read: Box<dyn Fn() -> Lookup + Send + Sync>,
     /// Where that is.
@@ -125,16 +129,16 @@ fn refused(r: &Reply) -> Trouble {
 
 impl Session {
     /// `folder`: where the shared account file is, when it is not in its usual place.
-    pub fn new(log: Log, http: Http, identity: &str, folder: Option<PathBuf>) -> Session {
+    pub fn new(log: Log, http: Http, identity: &str, game: &str, folder: Option<PathBuf>) -> Session {
         let base = crate::base(identity);
         let file = folder.map(|d| d.join(account::FILE)).or_else(account::path);
         let (at, from) = (base.clone(), file.clone());
         let read = move || from.as_ref().map_or(Lookup::SignedOut, |f| account::load_from(f, &at));
-        Session { file, ..Session::with_reader(log, http, &base, Box::new(read)) }
+        Session { file, game: game.into(), ..Session::with_reader(log, http, &base, Box::new(read)) }
     }
 
     fn with_reader(log: Log, http: Http, base: &str, read: Box<dyn Fn() -> Lookup + Send + Sync>) -> Session {
-        Session { log, http, base: base.into(), read, file: None, inner: Mutex::default() }
+        Session { log, http, base: base.into(), game: String::new(), read, file: None, inner: Mutex::default() }
     }
 
     /// Signs this account in, in every Infinity game on this computer. Err: why not.
@@ -256,6 +260,7 @@ impl Session {
             token: answer["token"].as_str().unwrap_or_default().into(),
             name: answer["name"].as_str().unwrap_or(&account.name).into(),
             number: i.count,
+            for_a_game: answer["uid"].is_string(),
         };
         self.log.line(&format!("signed in to Infinity as {}", s.name));
         i.signed = Some(s.clone());
@@ -305,9 +310,13 @@ impl Session {
         }
     }
 
-    /// A token that tells the room at `audience` who this player is.
+    /// A token that tells the room at `audience` who this player is, good in this game alone.
     pub fn token_for(&self, audience: &str) -> Result<String, Trouble> {
-        let a = self.call(Method::Post, "/tokens", Some(&json!({"aud": audience})), QUICK)?;
+        let mut what = json!({"aud": audience});
+        if self.signed()?.for_a_game {
+            what["game"] = self.game.as_str().into();
+        }
+        let a = self.call(Method::Post, "/tokens", Some(&what), QUICK)?;
         match a["token"].as_str() {
             Some(t) if t.len() <= crate::line::TOKEN => Ok(t.into()),
             _ => Err(Trouble::Refused { code: "NO_TOKEN".into(), retry: Duration::from_secs(60) }),
@@ -355,7 +364,8 @@ impl Session {
         }
     }
 
-    /// The friends and their accounts: `{"friendAccounts": [{"name", "uid"}]}`.
+    /// The friends and their accounts: `{"friendAccounts": [{"name", "uid"}]}`. For a service whose list of friends does
+    /// not say them.
     pub fn friend_accounts(&self) -> Result<Value, Trouble> {
         self.call_with_pass(crate::token::SELF, Method::Get, &self.url("/friends/names"), None)
     }
@@ -472,6 +482,28 @@ pub(crate) mod tests {
         assert!(asked.head.contains("Bearer t") && String::from_utf8_lossy(&asked.body).contains(".invalid"));
         s.end();
         assert_eq!(count(&seen, "DELETE /identity/v1/presence"), 1);
+    }
+
+    /// A service that signs a player in with their account's id makes passes for one game. An older one refuses a question
+    /// that names a game, so it is asked as ever.
+    #[test]
+    fn a_pass_is_asked_for_this_game() {
+        for (answer, wanted) in [
+            (json!({"token": "t", "uid": "u"}), json!({"aud": "a", "game": "testgame"})),
+            (json!({"token": "t"}), json!({"aud": "a"})),
+        ] {
+            let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
+                "POST /identity/v1/presence" => (200, answer.clone(), ""),
+                _ => (200, json!({"token": "nplnid1.a.b"}), ""),
+            }));
+            let s = Session {
+                game: "testgame".into(),
+                ..Session::with_reader(Log::default(), Http::default(), &url, Box::new(ann))
+            };
+            s.token_for("a").unwrap();
+            let asked = seen.lock().unwrap().iter().find(|x| x.line == "POST /identity/v1/tokens").cloned().unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&asked.body).unwrap(), wanted);
+        }
     }
 
     #[test]

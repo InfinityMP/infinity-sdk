@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::session::tests::{Seen, serve};
-use crate::token::tests::{ISS, sign as pass_of};
+use crate::token::tests::{ISS, sign as pass_of, sign_for};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const AT: &str = "https://play.example.net:7000";
+const GAME: &str = "examplegame";
 const FAST: Pace = Pace {
     every: Duration::from_millis(60),
     soon: Duration::from_millis(20),
@@ -25,7 +26,7 @@ impl Folder {
 
     fn config(&self, services: &str) -> Config {
         Config {
-            game: "examplegame".into(),
+            game: GAME.into(),
             version: "1.0.0".into(),
             address: format!("{AT}/"),
             key_file: self.0.join("server.key"),
@@ -62,10 +63,13 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 /// The passes of the tests are made by a network at [`ISS`], which is not where the made-up service listens.
 fn server(config: Config) -> Server {
+    let file = beside(&config.key_file, ".network");
+    let kept = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap_or_default()).ok();
     let s = Server::start(config, FAST).unwrap();
+    until("the keys", || kept().is_some());
+    // What a server knows when it starts while the network is down.
     let mut ring = Keyring::new(ISS);
-    until("the keys", || !s.shared.ring().is_empty());
-    assert!(ring.fill(&keys("k1")));
+    assert!(ring.fill(&kept().unwrap()));
     *s.shared.ring() = ring;
     s
 }
@@ -113,15 +117,15 @@ fn a_pass_is_checked_here_and_for_this_server_alone() {
     let (url, _) = serve(Arc::new(|_| (200, keys("k1"), "")));
     let s = server(f.config(&url));
     let now = 5000;
-    let ann = s.read(&pass_of(&network_key(), "Ann", AT, now), now + 10).unwrap();
+    let ann = s.read(&pass_of(&network_key(), "Ann", AT, now), GAME, now + 10).unwrap();
     assert_eq!((ann.name.as_str(), ann.id.as_str(), ann.until), ("Ann", "uid-Ann", now + 600));
     let other = pass_of(&network_key(), "Ann", "https://other.example.net", now);
-    assert_eq!(s.read(&other, now), Err(code::REFUSED));
+    assert_eq!(s.read(&other, GAME, now), Err(code::REFUSED));
     assert_eq!(s.entered(&other), code::REFUSED);
     let theirs = pass_of(&SigningKey::from_bytes(&[4; 32]), "Ann", AT, now);
-    assert_eq!(s.read(&theirs, now), Err(code::REFUSED));
-    assert_eq!(s.read(&pass_of(&network_key(), "Ann", AT, now), now + 700), Err(code::REFUSED), "out of date");
-    assert_eq!(s.read("nonsense", now), Err(code::REFUSED));
+    assert_eq!(s.read(&theirs, GAME, now), Err(code::REFUSED));
+    assert_eq!(s.read(&pass_of(&network_key(), "Ann", AT, now), GAME, now + 700), Err(code::REFUSED), "out of date");
+    assert_eq!(s.read("nonsense", GAME, now), Err(code::REFUSED));
 }
 
 #[test]
@@ -134,13 +138,13 @@ fn a_new_key_of_the_network_is_fetched_and_a_made_up_one_refused() {
     until("the keys", || !s.shared.ring().is_empty());
     // Who made the pass is not the question here: which key it names is.
     let pass = pass_of(&network_key(), "Ann", AT, 5000);
-    let r = s.read(&pass, 5000);
+    let r = s.read(&pass, GAME, 5000);
     assert_eq!(r, Err(code::REFUSED), "the keys came just now, and it is not among them");
     until("a question for it", || seen.lock().unwrap().len() >= 2);
     changed.store(true, SeqCst);
     until("the new key", || {
-        let _ = s.read(&pass, 5000);
-        s.shared.ring().signed(&pass, AT) != Err(Bad::UnknownKey)
+        let _ = s.read(&pass, GAME, 5000);
+        s.shared.ring().signed(&pass, AT, GAME) != Err(Bad::UnknownKey)
     });
     let asked = seen.lock().unwrap().len();
     std::thread::sleep(FAST.every * 3);
@@ -156,7 +160,7 @@ fn players_get_in_while_the_network_is_down() {
     let (url, _) = serve(Arc::new(answer));
     let pass = pass_of(&network_key(), "Ann", AT, 5000);
     let fresh = Server::start(f.config("http://127.0.0.1:9"), FAST).unwrap();
-    assert_eq!(fresh.read(&pass, 5000), Err(code::WAIT), "no keys yet: ask again");
+    assert_eq!(fresh.read(&pass, GAME, 5000), Err(code::WAIT), "no keys yet: ask again");
     drop(fresh);
     drop(server(f.config(&url)));
     up.store(false, SeqCst);
@@ -206,10 +210,10 @@ fn one_who_may_no_longer_play_is_told_and_does_not_come_back() {
     until("Bob is gone", || !s.shared.lock().gone.is_empty());
     assert_eq!(s.gone().map(|p| (p.name, p.id)), Some(("Bob".into(), "uid-Bob".into())));
     assert_eq!(s.gone(), None, "told once");
-    assert_eq!(s.read(&of("Bob", 5000), 5000), Err(code::REFUSED), "not with a pass from before");
+    assert_eq!(s.read(&of("Bob", 5000), GAME, 5000), Err(code::REFUSED), "not with a pass from before");
     let later = unix() + 5;
-    assert!(s.read(&of("Bob", later), later).is_ok(), "one the network gave after that is good");
-    assert!(s.read(&of("Ann", 5000), 5000).is_ok());
+    assert!(s.read(&of("Bob", later), GAME, later).is_ok(), "one the network gave after that is good");
+    assert!(s.read(&of("Ann", 5000), GAME, 5000).is_ok());
     assert_eq!((s.left("uid-Ann"), s.left("uid-Ann")), (code::OK, code::GONE));
     std::thread::sleep(FAST.every);
     let asked = questions();
@@ -254,49 +258,75 @@ fn a_full_server_asks_about_everybody() {
 
 #[test]
 fn friends_who_play_here_are_known() {
-    let f = Folder::new("friends");
-    let of = |name: &str, at| pass_of(&network_key(), name, AT, at);
-    // Ann's friends are Bob and Eve; Bob ends it before he comes in again. Cid's pass ran out on the way.
-    let (ann, bob, bob2) = (of("Ann", 5000), of("Bob", 5000), of("Bob", 5001));
-    let friends = move |s: &Seen| {
-        let list = |ids: &[&str]| {
-            let all: Vec<Value> = ids.iter().map(|id| json!({"name": "x", "uid": id})).collect();
-            (200, json!({"friendAccounts": all}), "")
-        };
-        let has = |pass: &str| s.head.contains(&format!("Bearer {pass}"));
-        match () {
-            _ if has(&ann) => list(&["uid-Bob", "uid-Eve"]),
-            _ if has(&bob) => list(&["uid-Ann"]),
-            _ if has(&bob2) => list(&[]),
-            _ => (401, json!({"error": {"code": "TOKEN_INVALID", "message": "late"}}), ""),
+    // A network from before the question who of these are friends names all of them instead.
+    for older in [false, true] {
+        let f = Folder::new(if older { "friends-older" } else { "friends" });
+        let of = |name: &str, at| pass_of(&network_key(), name, AT, at);
+        // Ann's friends are Bob and Eve; Bob ends it before he comes in again. Cid's pass ran out on the way.
+        let passes = [of("Ann", 5000), of("Bob", 5000), of("Bob", 5001)];
+        let theirs: [&[&str]; 3] = [&["uid-Bob", "uid-Eve"], &["uid-Ann"], &[]];
+        let friends = move |pass: &str| passes.iter().position(|p| p == pass).map(|n| theirs[n]);
+        let late = || (401, json!({"error": {"code": "TOKEN_INVALID", "message": "late"}}), "");
+        let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
+            "GET /identity/v1/keys" => (200, keys("k1"), ""),
+            "POST /identity/v1/seats/friends" if !older => {
+                let Some(friends) = friends(ask(s)["token"].as_str().unwrap()) else { return late() };
+                let among = ask(s)["among"].as_array().unwrap().clone();
+                assert!(!among.contains(&json!("uid-Eve")), "she never came: nobody is asked about her");
+                let both: Vec<_> = among.into_iter().filter(|a| friends.iter().any(|f| a == f)).collect();
+                (200, json!({"friends": both}), "")
+            }
+            "GET /identity/v1/friends/names" if older => {
+                let pass = s.head.lines().find_map(|l| l.split_once("Bearer ")).unwrap().1.trim().to_string();
+                let Some(friends) = friends(&pass) else { return late() };
+                let all: Vec<Value> = friends.iter().map(|id| json!({"name": "x", "uid": id})).collect();
+                (200, json!({"friendAccounts": all}), "")
+            }
+            "POST /identity/v1/seats/check" => (200, json!({"gone": [], "unread": []}), ""),
+            _ => (404, json!({}), ""),
+        }));
+        let s = server(f.config(&url));
+        let names = |id: &str| s.friends(id).map(|l| l.into_iter().map(|p| p.name).collect::<Vec<_>>());
+        let answered = || !s.shared.lock().seated.values().any(|p| p.ask);
+        assert_eq!(names("uid-Ann"), None, "she is not here");
+        for name in ["Ann", "Cid"] {
+            assert_eq!(s.entered(&of(name, 5000)), code::OK);
         }
-    };
-    let (url, seen) = serve(Arc::new(move |s| match s.line.as_str() {
-        "GET /identity/v1/keys" => (200, keys("k1"), ""),
-        "GET /identity/v1/friends/names" => friends(s),
-        _ => (200, json!({"gone": [], "unread": []}), ""),
-    }));
-    let s = server(f.config(&url));
-    let names = |id: &str| s.friends(id).map(|l| l.into_iter().map(|p| p.name).collect::<Vec<_>>());
-    let answered = || !s.shared.lock().seated.values().any(|p| p.ask);
-    assert_eq!(names("uid-Ann"), None, "she is not here");
-    for name in ["Ann", "Cid"] {
-        assert_eq!(s.entered(&of(name, 5000)), code::OK);
+        until("her friends", answered);
+        assert_eq!(names("uid-Ann"), Some(vec![]), "none of them plays here");
+        assert_eq!(s.entered(&of("Bob", 5000)), code::OK);
+        until("his friends", answered);
+        assert_eq!(names("uid-Ann"), Some(vec!["Bob".into()]));
+        assert_eq!((names("uid-Bob"), names("uid-Cid")), (Some(vec!["Ann".into()]), Some(vec![])));
+        assert_eq!(s.entered(&of("Bob", 5001)), code::OK);
+        until("his new list", answered);
+        assert_eq!((names("uid-Ann"), names("uid-Bob")), (Some(vec![]), Some(vec![])), "the later list is believed");
+        let line = if older { "/friends/names" } else { "/seats/friends" };
+        let asked = || seen.lock().unwrap().iter().filter(|x| x.line.ends_with(line)).count();
+        std::thread::sleep(FAST.every * 3);
+        assert_eq!(asked(), 4, "once for each who came in");
     }
-    until("her friends", answered);
-    assert_eq!(names("uid-Ann"), Some(vec![]), "none of them plays here");
-    assert_eq!(s.entered(&of("Bob", 5000)), code::OK);
-    assert_eq!(names("uid-Ann"), Some(vec!["Bob".into()]), "at once: her list says so");
-    until("his friends", answered);
-    assert_eq!((names("uid-Bob"), names("uid-Cid")), (Some(vec!["Ann".into()]), Some(vec![])));
-    assert_eq!(s.entered(&of("Bob", 5001)), code::OK);
-    until("his new list", answered);
-    assert_eq!((names("uid-Ann"), names("uid-Bob")), (Some(vec![]), Some(vec![])), "the later list is believed");
-    let asked = || seen.lock().unwrap().iter().filter(|x| x.line.ends_with("/friends/names")).count();
-    std::thread::sleep(FAST.every * 3);
-    assert_eq!(asked(), 4, "once for each who came in");
 }
 
+#[test]
+fn only_this_games_passes_are_good() {
+    let f = Folder::new("one-game");
+    let (url, _) = serve(Arc::new(|s| match s.line.as_str() {
+        "GET /identity/v1/keys" => {
+            let mut keys = keys("k1");
+            keys["gameAliases"] = json!({GAME: "keptgame"});
+            (200, keys, "")
+        }
+        _ => (200, json!({}), ""),
+    }));
+    let of = |game| sign_for(&network_key(), "Ann", AT, Some(game), 5000);
+    let s = server(f.config(&url));
+    assert!([GAME, "keptgame"].iter().all(|g| s.read(&of(g), GAME, 5000).is_ok()));
+    assert_eq!(s.read(&of("othergame"), GAME, 5000), Err(code::REFUSED));
+    assert_eq!((s.entered(&of("othergame")), s.entered(&of("keptgame"))), (code::REFUSED, code::OK));
+    // A service of many games says which one it means.
+    assert!(s.read(&of("othergame"), "othergame", 5000).is_ok());
+}
 #[test]
 fn a_ticket_is_good_while_its_player_is_here() {
     let f = Folder::new("ticket");
@@ -382,7 +412,7 @@ fn results_are_signed_and_wait_while_the_leaderboards_are_away() {
     let line = |id: &str, score| Line { id: id.into(), name: String::new(), score, also: [2, 0, 0, 0], info: vec![] };
     assert_eq!(s.report("kills", "1", vec![line("uid-Ann", 5)]), code::ARGUMENT, "nobody brought a pass");
     for name in ["Ann", "Bob"] {
-        s.read(&pass_of(&network_key(), name, AT, 5000), 5000).unwrap();
+        s.read(&pass_of(&network_key(), name, AT, 5000), GAME, 5000).unwrap();
     }
     for (board, the_match) in [("Kills", "1"), ("kills:month", "1"), ("kills", "")] {
         assert_eq!(s.report(board, the_match, vec![line("uid-Ann", 5)]), code::ARGUMENT);

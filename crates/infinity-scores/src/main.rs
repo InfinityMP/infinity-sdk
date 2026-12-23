@@ -65,7 +65,7 @@ fn serve(file: &str, folder: &str, address: &str, bind: &str) -> Result<(), Stri
         own_accounts: false,
         log: infinity::Log::new(|line| println!("{line}")),
     })?;
-    let service = Service::new(boards, store, address, Box::new(move |pass| players.check(pass)));
+    let service = Service::new(boards, store, address, Box::new(move |pass, game| players.check_for(pass, game)));
     let run = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     run.block_on(async {
         let l = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("{bind}: {e}"))?;

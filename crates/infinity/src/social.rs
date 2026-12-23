@@ -419,8 +419,9 @@ impl Social {
                 _ => State::Offline,
             };
             let here = v["joinable"] == true && v["game"].as_str() == Some(&mine);
+            let id = v["uid"].as_str().map(|id| clean(id, 63)).or_else(|| ids.get(&name).cloned());
             Some(Friend {
-                id: ids.get(&name).cloned().unwrap_or_default(),
+                id: id.unwrap_or_default(),
                 name,
                 state,
                 avatar: picture(&v["avatarUrl"]),

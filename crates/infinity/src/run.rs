@@ -253,7 +253,7 @@ impl Infinity {
         let (key, lock) = room_key(&s.folder, &s.log);
         let mut rooms = Rooms::new(s.log.clone(), &s.game, &s.version, &s.identity, key);
         rooms.force_relay(s.force_relay);
-        let session = Arc::new(Session::new(s.log.clone(), Http::default(), &s.identity, s.accounts.clone()));
+        let session = Arc::new(Session::new(s.log.clone(), Http::default(), &s.identity, &s.game, s.accounts.clone()));
         // Many games take the player's name as they start: it is there at once, and the id once the service said it.
         let me = session.name().map_or_else(Me::default, |name| Me { sign: Sign::In, name, ..Me::default() });
         let core = Core {
@@ -1075,7 +1075,7 @@ fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble>
             let body = json!({"game": game, "server": w.address, "joinable": w.joinable});
             (Method::Put, "/presence/activity".into(), Some(body))
         }
-        Work::List => (Method::Get, "/friends".into(), None),
+        Work::List => (Method::Get, "/friends?accounts=1".into(), None),
         Work::Ids => return session.friend_accounts(),
         Work::Invites => (Method::Get, format!("/invites?game={game}"), None),
         Work::Wait(_) => return Ok(Value::Null),

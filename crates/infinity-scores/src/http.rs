@@ -52,8 +52,8 @@ const READS: Limit = Limit("reads", 60.0, Duration::from_secs(1));
 /// How much of a [Limit] is left, and as of when.
 type Left = (f64, Instant);
 
-/// Who brings this pass, or [`code::WAIT`] while that cannot be told yet.
-pub type Check = Box<dyn Fn(&str) -> Result<Player, i32> + Send + Sync>;
+/// Who brings this pass for this game, or [`code::WAIT`] while that cannot be told yet.
+pub type Check = Box<dyn Fn(&str, &str) -> Result<Player, i32> + Send + Sync>;
 
 pub struct Service {
     boards: Boards,
@@ -118,10 +118,10 @@ impl Service {
         Ok(())
     }
 
-    /// The player who asks. The name is theirs by now.
-    async fn who(self: &Arc<Service>, h: &HeaderMap, limit: Limit) -> Result<Player, No> {
+    /// The player who asks about this game. The name is theirs by now.
+    async fn who(self: &Arc<Service>, h: &HeaderMap, game: &str, limit: Limit) -> Result<Player, No> {
         let pass = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-        let player = (self.check)(pass.unwrap_or_default()).map_err(|e| match e {
+        let player = (self.check)(pass.unwrap_or_default(), game).map_err(|e| match e {
             code::WAIT => No(StatusCode::SERVICE_UNAVAILABLE, "BUSY", 5),
             _ => No(StatusCode::UNAUTHORIZED, "TOKEN_INVALID", 0),
         })?;
@@ -276,7 +276,7 @@ async fn result(
     h: HeaderMap,
     body: Bytes,
 ) -> Answer {
-    let me = s.who(&h, RESULTS).await?;
+    let me = s.who(&h, &game, RESULTS).await?;
     let (b, mut told) = s.result(&game, &board, &body)?;
     let Some(mine) = told.lines.get_mut(&me.id) else { return Err(No::bad("NOT_IN_MATCH")) };
     // Nobody else knows better.
@@ -303,7 +303,7 @@ async fn verdict(
     Path((game, board, id)): Path<(String, String, String)>,
     h: HeaderMap,
 ) -> Answer {
-    let me = s.who(&h, READS).await?;
+    let me = s.who(&h, &game, READS).await?;
     let v = lock(&s.matches).verdict(&(game, board, id), &me.id);
     v.map(answer).ok_or(No(StatusCode::NOT_FOUND, "NO_MATCH", 0))
 }
@@ -334,7 +334,7 @@ async fn server_result(
 }
 
 async fn boards(State(s): State<Arc<Service>>, Path(game): Path<String>, h: HeaderMap) -> Answer {
-    s.who(&h, READS).await?;
+    s.who(&h, &game, READS).await?;
     let one = |b: &Board| json!({"id": b.id, "title": b.title, "word": b.word, "better": b.better, "keep": b.keep, "periods": b.periods});
     Ok(Json(json!({"boards": s.boards.of(&game).map(one).collect::<Vec<_>>()})))
 }
@@ -359,7 +359,7 @@ async fn rows(
     Query(q): Query<Which>,
     h: HeaderMap,
 ) -> Answer {
-    let me = s.who(&h, READS).await?;
+    let me = s.who(&h, &game, READS).await?;
     let (b, period) = s.boards.find(&game, &board, unix()).ok_or(NO_BOARD)?;
     let (id, count) = (b.id.clone(), if q.count == 0 { 10 } else { q.count.min(MOST_ROWS) });
     let (rows, total) = s
@@ -387,7 +387,7 @@ async fn among(
     h: HeaderMap,
     body: Bytes,
 ) -> Answer {
-    s.who(&h, READS).await?;
+    s.who(&h, &game, READS).await?;
     let (b, period) = s.boards.find(&game, &board, unix()).ok_or(NO_BOARD)?;
     let a: Among = serde_json::from_slice(&body).map_err(|_| No::bad("BODY"))?;
     if a.ids.len() > MOST_IDS {

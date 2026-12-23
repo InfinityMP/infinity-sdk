@@ -43,7 +43,7 @@ pub enum Bad {
     Invalid,
     /// It names a key we do not have (yet).
     UnknownKey,
-    /// Made out to another place.
+    /// Made out to another place, or for another game.
     OtherPlace,
     /// Out of date, or not yet good.
     Expired,
@@ -80,13 +80,15 @@ pub fn account_of(token: &str) -> Option<String> {
 pub struct Keyring {
     issuer: String,
     keys: Vec<(String, VerifyingKey)>,
+    /// Games' other ids, each with the one that passes name the game by.
+    others: HashMap<String, String>,
     /// A pass named a key that is not here: fetch them again.
     pub missed: bool,
 }
 
 impl Keyring {
     pub fn new(identity: &str) -> Keyring {
-        Keyring { issuer: canonical(identity), keys: Vec::new(), missed: false }
+        Keyring { issuer: canonical(identity), keys: Vec::new(), others: HashMap::new(), missed: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -109,13 +111,15 @@ impl Keyring {
             return false;
         }
         self.keys = keys;
+        let others = answer["gameAliases"].as_object().into_iter().flatten().take(1000);
+        self.others = others.filter_map(|(id, kept)| Some((id.clone(), kept.as_str()?.into()))).collect();
         self.missed = false;
         true
     }
 
-    /// Who `token` says the player is, when it is made out to `audience` and good at `now` (Unix seconds).
-    pub fn check(&mut self, token: &str, audience: &str, now: u64) -> Result<Player, Bad> {
-        let player = self.signed(token, audience)?;
+    /// Who `token` says the player is, when it is made out to `audience` for `game` and good at `now` (Unix seconds).
+    pub fn check(&mut self, token: &str, audience: &str, game: &str, now: u64) -> Result<Player, Bad> {
+        let player = self.signed(token, audience, game)?;
         if now > player.until.saturating_add(SKEW_SECS) || player.since > now.saturating_add(SKEW_SECS) {
             return Err(Bad::Expired);
         }
@@ -123,7 +127,7 @@ impl Keyring {
     }
 
     /// [`Keyring::check`] without the time: whose pass it is, or was.
-    pub fn signed(&mut self, token: &str, audience: &str) -> Result<Player, Bad> {
+    pub fn signed(&mut self, token: &str, audience: &str, game: &str) -> Result<Player, Bad> {
         if token.len() > crate::line::TOKEN {
             return Err(Bad::Invalid);
         }
@@ -145,6 +149,12 @@ impl Keyring {
             return Err(Bad::Invalid);
         }
         if text("aud") != audience {
+            return Err(Bad::OtherPlace);
+        }
+        // One that names no game is good in any: the player's own software asked for it.
+        let its =
+            |g: &Value| g.as_str().is_some_and(|g| g == game || self.others.get(game).is_some_and(|kept| kept == g));
+        if !c.get("game").is_none_or(its) {
             return Err(Bad::OtherPlace);
         }
         let (Some(since), Some(until)) = (c["iat"].as_u64(), c["exp"].as_u64()) else { return Err(Bad::Invalid) };
@@ -240,8 +250,18 @@ pub mod tests {
 
     pub const ISS: &str = "https://id.example.net";
 
+    pub const GAME: &str = "testgame";
+
     pub fn sign(key: &SigningKey, name: &str, aud: &str, iat: u64) -> String {
-        let c = json!({"v":1,"iss":ISS,"kid":"k1","sub":name,"uid":format!("uid-{name}"),"name":name,"aud":aud,"iat":iat,"exp":iat+600});
+        sign_for(key, name, aud, None, iat)
+    }
+
+    /// With a `game`: a pass for that game alone.
+    pub fn sign_for(key: &SigningKey, name: &str, aud: &str, game: Option<&str>, iat: u64) -> String {
+        let mut c = json!({"v":1,"iss":ISS,"kid":"k1","sub":name,"uid":format!("uid-{name}"),"name":name,"aud":aud,"iat":iat,"exp":iat+600});
+        if let Some(game) = game {
+            c["game"] = game.into();
+        }
         let body = format!("{PREFIX}.{}", B64.encode(c.to_string()));
         format!("{body}.{}", B64.encode(key.sign(body.as_bytes()).to_bytes()))
     }
@@ -260,23 +280,38 @@ pub mod tests {
         assert_ne!(join, host);
         let t = sign(&key, "Ann", &join, 1000);
         assert_eq!(
-            r.check(&t, &join, 1100),
+            r.check(&t, &join, GAME, 1100),
             Ok(Player { name: "Ann".into(), id: "uid-Ann".into(), since: 1000, until: 1600 })
         );
-        assert_eq!(r.check(&t, &host, 1100), Err(Bad::OtherPlace), "a joiner's pass never makes a host");
-        assert_eq!(r.check(&t, &audience(&[8; 32], Side::Joiner), 1100), Err(Bad::OtherPlace));
-        assert_eq!(r.check(&t, &join, 1700), Err(Bad::Expired));
-        assert_eq!(r.check(&t, &join, 900), Err(Bad::Expired));
+        assert_eq!(r.check(&t, &host, GAME, 1100), Err(Bad::OtherPlace), "a joiner's pass never makes a host");
+        assert_eq!(r.check(&t, &audience(&[8; 32], Side::Joiner), GAME, 1100), Err(Bad::OtherPlace));
+        assert_eq!(r.check(&t, &join, GAME, 1700), Err(Bad::Expired));
+        assert_eq!(r.check(&t, &join, GAME, 900), Err(Bad::Expired));
         let mut bad = t.clone().into_bytes();
         bad[20] ^= 1;
-        assert!(r.check(&String::from_utf8(bad).unwrap(), &join, 1100).is_err());
+        assert!(r.check(&String::from_utf8(bad).unwrap(), &join, GAME, 1100).is_err());
         assert_eq!(
-            r.check(&sign(&SigningKey::from_bytes(&[4; 32]), "Ann", &join, 1000), &join, 1100),
+            r.check(&sign(&SigningKey::from_bytes(&[4; 32]), "Ann", &join, 1000), &join, GAME, 1100),
             Err(Bad::Invalid)
         );
         let mut empty = Keyring::new(ISS);
-        assert_eq!(empty.check(&t, &join, 1100), Err(Bad::UnknownKey));
+        assert_eq!(empty.check(&t, &join, GAME, 1100), Err(Bad::UnknownKey));
         assert!(empty.missed);
+    }
+
+    #[test]
+    fn a_pass_for_one_game_is_no_good_in_another() {
+        let (key, server) = (SigningKey::from_bytes(&[3; 32]), "https://play.example.net:8000");
+        let mut r = ring(&key);
+        let of = |game| sign_for(&key, "Ann", server, game, 1000);
+        assert!(r.check(&of(None), server, GAME, 1100).is_ok() && r.check(&of(Some(GAME)), server, GAME, 1100).is_ok());
+        assert_eq!(r.check(&of(Some("othergame")), server, GAME, 1100), Err(Bad::OtherPlace));
+        // The network may keep the game under another id: it says so beside its keys.
+        assert_eq!(r.check(&of(Some("oldgame")), server, GAME, 1100), Err(Bad::OtherPlace));
+        let public = B64.encode(key.verifying_key().to_bytes());
+        r.fill(&json!({"keys":[{"kid":"k1","publicKey":public}],"gameAliases":{GAME:"oldgame","third":"othergame"}}));
+        assert!(r.check(&of(Some("oldgame")), server, GAME, 1100).is_ok());
+        assert_eq!(r.check(&of(Some("othergame")), server, GAME, 1100), Err(Bad::OtherPlace));
     }
 
     #[test]

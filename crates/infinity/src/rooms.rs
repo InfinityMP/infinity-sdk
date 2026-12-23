@@ -971,7 +971,7 @@ impl Rooms {
         let verdict = if opening.papers.build != self.build {
             Err(Refusal::OtherBuild)
         } else {
-            match self.ring.check(&opening.papers.token, &audience(&h.key.public(), Side::Joiner), unix) {
+            match self.ring.check(&opening.papers.token, &audience(&h.key.public(), Side::Joiner), &self.game, unix) {
                 // It says hello again in a moment, and the keys may be here by then.
                 Err(Bad::UnknownKey) if !self.keys_failed => return true,
                 Err(Bad::UnknownKey) => Err(Refusal::Busy),
@@ -1167,7 +1167,7 @@ impl Rooms {
         }
         let Some(p) = read_players(&message[1..]).filter(|p| !p.pass.is_empty()) else { return };
         let unix = now.unix.saturating_add_signed(self.behind);
-        let host = match self.ring.check(&p.pass, &audience(&j.key, Side::Host), unix) {
+        let host = match self.ring.check(&p.pass, &audience(&j.key, Side::Host), &self.game, unix) {
             Ok(host) => host,
             // Our ping asks for it again, and the keys may be here by then.
             Err(Bad::UnknownKey) => return,

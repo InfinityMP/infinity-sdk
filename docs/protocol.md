@@ -10,22 +10,25 @@ both parts in base64url without padding. The payload is JSON:
 
 ```json
 {"v":1,"iss":"https://id.example.net","kid":"id1","sub":"<name key>","uid":"<account id>","name":"Peppy",
- "aud":"https://play.example.net:8000","iat":1800000000,"exp":1800000600}
+ "aud":"https://play.example.net:8000","game":"starblazer","iat":1800000000,"exp":1800000600}
 ```
 
 Let the player in only when all of this holds:
 
 1. There are exactly three parts, the first is `nplnid1`, and `v` is 1.
-2. `kid` is a key you know from `GET IDENTITY/identity/v1/keys`: `{"issuer","keys":[{"kid","publicKey"}]}`, the keys in
-   base64url. Fetch it at start, and again when a pass names a key you don't know, at most every 30 seconds. Keep the
+2. `kid` is a key you know from `GET IDENTITY/identity/v1/keys`: `{"issuer","keys":[{"kid","publicKey"}],"gameAliases"}`,
+   the keys in base64url. Fetch it at start, and again when a pass names a key you don't know, at most every 30 seconds. Keep the
    last answer in a file, and players get in even when you start while the network is down.
 3. The signature is that key's Ed25519 signature of the text `nplnid1.<payload>`.
 4. `iss` is the network's address, and `aud` is **your server's own public address, exactly**.
-5. The time is between `iat` and `exp`, with 60 seconds of slack for clocks.
+5. `game` is your game's id, or the one `gameAliases` gives for it: `{"<your id>":"<the id in passes>"}`. A pass without
+   `game` is good too.
+6. The time is between `iat` and `exp`, with 60 seconds of slack for clocks.
 
 Then `uid` is the player. Keep saves, scores and bans under it. `name` is what to show, and it can change.
 
-Never skip the `aud` check. Without it, any other server a player visits could use their pass on yours.
+Never skip the `aud` check. Without it, any other server a player visits could use their pass on yours. The `game` check
+keeps a key that was given to one game from opening another.
 
 ## 2. Notice when a player may no longer play
 
@@ -90,11 +93,12 @@ error stays: `{"error":{"code"}}` says why.
 
 ## 5. Know which of your players are friends
 
-`GET IDENTITY/identity/v1/friends/names` with the header `Authorization: Bearer <pass>`, soon after the player came in: the
-pass has to be in date. The answer has their friends in `friendAccounts`: `[{"name","uid"}]`. Use only those who play on
-your server too, and forget the rest: where else somebody has friends is not your server's business. Ask again when a
-player brings a newer pass, and believe the later of two players' lists.
+`POST IDENTITY/identity/v1/seats/friends` `{"token":"<the pass>","among":["<uid>",…]}`, soon after the player came in: the
+pass has to be in date. `among` are the accounts of those who play on your server, from their own passes, at most 400 in
+one question. The answer is `{"uid","friends":["<uid>",…]}`: those among them who are friends of this player.
 
+You are not told of friends who never came to you: where else somebody plays is not your server's business. Ask for each
+player who comes in, and believe the later of two players' answers.
 After a 429 or a 5xx, ask again later. After any other error, go on without.
 
 ## Accounts of your server's own

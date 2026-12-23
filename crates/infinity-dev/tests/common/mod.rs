@@ -105,15 +105,4 @@ impl Player {
         assert_eq!(self.inf.with(|r, now| r.join(code, now)), code::OK);
         self.until("in the room", |p| p.stage() == Stage::Joined);
     }
-
-    pub fn receive(&mut self) -> (u32, Vec<u8>) {
-        let start = Instant::now();
-        loop {
-            if let Some(d) = self.inf.with(|r, _| r.receive()) {
-                return d;
-            }
-            assert!(start.elapsed() < Duration::from_secs(5), "{} received nothing", self.name);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
 }

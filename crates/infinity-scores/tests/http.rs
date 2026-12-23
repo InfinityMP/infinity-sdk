@@ -29,7 +29,8 @@ fn boards() -> String {
 
 /// Runs the service; its address on this computer.
 fn start() -> String {
-    let check = |pass: &str| match pass {
+    let check = |pass: &str, game: &str| match pass {
+        _ if game != "g" => Err(code::REFUSED),
         "" => Err(code::REFUSED),
         "early" => Err(code::WAIT),
         name => Ok(Player { name: name.into(), id: format!("id-{}", name.to_lowercase()), since: 0, until: u64::MAX }),
@@ -111,6 +112,13 @@ fn a_match_counts_when_its_players_agree() {
     assert_eq!((&some["total"], &some["rows"][0]["place"]), (&json!(1), &json!(2)), "her place on the whole board");
     assert_eq!(ask("Ann", Method::Get, &format!("{url}/kills:week"), None).0, 404, "it is not kept by the week");
     assert_eq!(get("Ann", &url)["boards"][0]["title"], "Kills");
+    let other = url.replace("/v1/g", "/v1/other");
+    for (method, what) in
+        [(Method::Get, ""), (Method::Get, "/kills"), (Method::Get, "/kills/results/x"), (Method::Post, "/kills/among")]
+    {
+        let r = ask("Ann", method, &format!("{other}{what}"), (what == "/kills/among").then(|| json!({"ids": []})));
+        assert_eq!(refused(r), (401, "TOKEN_INVALID".into()), "a pass for one game reads no other's boards: {what}");
+    }
 }
 
 #[test]
