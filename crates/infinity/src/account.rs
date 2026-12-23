@@ -400,6 +400,22 @@ pub fn put(path: &Path, identity: &str, a: &Account, discord: bool) -> Result<()
     })
 }
 
+/// The account signed in here is called `name` now. Nothing changes when another is signed in by now.
+pub fn renamed(path: &Path, identity: &str, a: &Account, name: &str) -> Result<(), String> {
+    if !name_ok(name) {
+        return Err("that is no gamertag".into());
+    }
+    let (k, now) = (store_key(identity), unix());
+    change(path, |d| {
+        let same = a.name != name && d.account(&k).as_ref() == Some(a);
+        if same {
+            d.set(&format!("acct.{k}.name"), name);
+            d.set(&format!("acct.{k}.updated"), &now);
+        }
+        same
+    })
+}
+
 /// Signs `name` out, in every game on this computer. Not whoever else is signed in by now.
 pub fn remove(path: &Path, identity: &str, name: &str) -> Result<(), String> {
     let (k, now) = (store_key(identity), unix());
@@ -494,6 +510,19 @@ mod tests {
         put(&path, IDENTITY, &on("Bob", &key), true).unwrap();
         assert!(text().contains("rev=5\n"), "nothing changed, nothing written");
         assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Bob", &key)));
+        // Bob's new gamertag changes nothing else, and comes too late once somebody else is signed in.
+        change(&path, |d| {
+            d.set(&format!("acct.{k}.consent"), "1");
+            true
+        })
+        .unwrap();
+        renamed(&path, IDENTITY, &on("Bob", &key), "Rob").unwrap();
+        assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Rob", &key)));
+        assert!(text().contains(&format!("acct.{k}.consent=1\n")) && text().contains(&format!("acct.{k}.discord=1\n")));
+        renamed(&path, IDENTITY, &on("Bob", &key), "Robert").unwrap();
+        assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Rob", &key)));
+        assert!(renamed(&path, IDENTITY, &on("Rob", &key), "not a name").is_err());
+        renamed(&path, IDENTITY, &on("Rob", &key), "Bob").unwrap();
         // Ann is not the one signed in any more.
         remove(&path, IDENTITY, "Ann").unwrap();
         assert_eq!(load_from(&path, IDENTITY), Lookup::SignedIn(on("Bob", &key)));

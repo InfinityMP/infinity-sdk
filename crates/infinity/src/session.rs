@@ -263,6 +263,14 @@ impl Session {
             for_a_game: answer["uid"].is_string(),
         };
         self.log.line(&format!("signed in to Infinity as {}", s.name));
+        if s.name != account.name && account::name_ok(&s.name) {
+            // Renamed. The old name serves for a while only, so the file gets the new one.
+            if let Some(Err(why)) = self.file.as_ref().map(|f| account::renamed(f, &self.base, &account, &s.name)) {
+                self.log.line(&format!("the new gamertag could not be kept: {why}"));
+            } else if self.file.is_some() {
+                i.account = Some(Account { name: s.name.clone(), ..account });
+            }
+        }
         i.signed = Some(s.clone());
         Ok(s)
     }
@@ -482,6 +490,25 @@ pub(crate) mod tests {
         assert!(asked.head.contains("Bearer t") && String::from_utf8_lossy(&asked.body).contains(".invalid"));
         s.end();
         assert_eq!(count(&seen, "DELETE /identity/v1/presence"), 1);
+    }
+
+    /// The service knows a renamed player by the old name for a while, and says the new one: it is what the file has next.
+    #[test]
+    fn a_rename_is_followed() {
+        let (url, seen) = serve(Arc::new(|s| match s.line.as_str() {
+            "POST /identity/v1/presence" => (200, json!({"token": "t", "name": "Anna"}), ""),
+            _ => (200, json!({"token": "nplnid1.a.b"}), ""),
+        }));
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-renamed-{}", std::process::id()));
+        account::write_test_store(&dir, &url, "ann", "123456");
+        let file = dir.join(account::FILE);
+        let s = Session::new(Log::default(), Http::default(), &url, "testgame", Some(dir.clone()));
+        assert_eq!(s.signed().unwrap().name, "Anna");
+        let kept = Account { name: "Anna".into(), secret: Secret::new("123456") };
+        assert_eq!(account::load_from(&file, &url), Lookup::SignedIn(kept));
+        assert_eq!(s.signed().unwrap().number, 1, "it is the same player: not signed in again");
+        assert_eq!(count(&seen, "POST /identity/v1/presence"), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A service that signs a player in with their account's id makes passes for one game. An older one refuses a question
