@@ -1,0 +1,9 @@
+# For this kit's own tests: a game with a seat server and rules of its own.
+name = "Seat test"
+version = "0.1.0"
+app = "seattest"
+game_id = "0100000000000002"
+files = "content:/"
+server = "https://play.example.net"
+sign_in = "seat"
+certificate_name = "game.example.net"

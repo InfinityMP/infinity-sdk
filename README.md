@@ -6,7 +6,8 @@ servers, and leaderboards. It knows nothing about any game, so it fits all of th
 > **Early days.** Everything below is written and tested, but no released game uses it yet, and the interfaces can still
 > change.
 
-It runs on Windows and Linux, the Steam Deck included.
+It runs on Windows and Linux, the Steam Deck included. For Switch games there is [a kit of its own](switch/README.md), which makes
+a patch from your settings: players sign in, and the game goes to your server.
 
 ## Pick your way in
 
@@ -15,6 +16,7 @@ It runs on Windows and Linux, the Steam Deck included.
 | A game that can load a plugin, and you'd rather not tie it to any network | [`netplay.h`](include/netplay.h) | A few calls around your sockets ([a small game](examples/game.c), and [what it adds](examples/game_netplay.c)). [One Infinity plugin](crates/infinity-netplay) serves every such game |
 | Your own game or mod | [`infinity.h`](include/infinity.h) | The screens you want. A whole online program is [one short file](examples/room.c). A mod loads the library while the game runs, with [`infinity_load.h`](include/infinity_load.h) |
 | A game with its own server | [`infinity_server.h`](include/infinity_server.h), or [plain HTTPS](docs/protocol.md) from any language | One check when a player connects ([a whole server](examples/server.c), and [its game](examples/client.c)) |
+| A Switch game, and a server that speaks its protocol | [The Switch kit](switch/README.md) | A few settings, and for some games one short file |
 
 `netplay.h` never mentions Infinity. A game that adopts it can work with any network, and with no plugin it plays as it
 always did.
