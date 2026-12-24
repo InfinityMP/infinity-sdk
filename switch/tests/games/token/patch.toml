@@ -1,0 +1,15 @@
+# For this kit's own tests: a game whose server wants a token of its own, with one route and no relay.
+name = "Token test"
+version = "0.1.0"
+app = "tokentest"
+game_id = "0100000000000001"
+files = "data:/"
+server = "https://play.example.net"
+sign_in = "token"
+authority = "../../../example/ca.pem"
+certificate_name = "game.example.net"
+
+[[route]]
+names = ["*.example-game.com"]
+tcp = { 443 = 0, 3074 = 1 }
+udp = { 3074 = 1 }

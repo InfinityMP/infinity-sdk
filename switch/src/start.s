@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * The two things in a module that the console's linker looks for by place and not by name (switchbrew.org/wiki/NSO and
+ * /Rtld): eight bytes at its very start, which lead to the table MOD0, and that table. All in it is counted from its own start. */
+
+    .section .text.module_start, "ax", %progbits
+    .globl  module_start
+module_start:
+    ret                                     /* nobody comes in here: the linker calls _init */
+    .word   module_table - module_start
+
+    .section .rodata.module_table, "a", %progbits
+    .p2align 3
+module_table:
+    .ascii  "MOD0"
+    .word   module_dynamic - module_table
+    .word   module_zeros - module_table     /* what the linker fills with zeros */
+    .word   module_zeros_end - module_table
+    .word   module_unwind - module_table    /* .eh_frame_hdr */
+    .word   module_unwind_end - module_table
+    .word   module_record - module_table
+
+    .section .bss.module_record, "aw", %nobits
+    .p2align 4
+module_record:                              /* the linker's own notes about this module */
+    .zero   512

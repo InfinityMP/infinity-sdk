@@ -1,0 +1,41 @@
+# A patch for one game: what players see, which of its servers become yours, and how your server learns who they are.
+# This one is for a game that doesn't exist. The guide is README.md in the SDK's switch folder.
+
+name = "Example Game Online"
+version = "0.1.0"               # or version_file = "../VERSION"
+app = "examplegame"             # your app's id on Infinity
+game_id = "0100000000000000"    # the game's title ID, 16 digits
+slot = 4                        # the patch is exefs/subsdk4: a number that the game itself doesn't use
+files = "content:/"             # what the game calls its own files. The app leaves the player's login among them
+
+# Where players go who chose no other server in the app: its address, exactly as the server announces it. The game's own
+# connections go there too.
+server = "https://play.example.net:7000"
+
+# The game checks its server's certificate with the system. Then this is the authority that signed yours (PEM), and
+# the name in it, if that isn't the server's own.
+authority = "ca.pem"
+# certificate_name = "game.example.net"
+
+# What your server gets where the game would send its account token.
+#   "pass"   Infinity's pass as it is: infinity_check in infinity_server.h reads it
+#   "token"  something of the game's own with the pass inside, which a game.h beside this file makes
+#   "seat"   a ticket from the seat server of NobodyPlaysLonelyNow
+sign_in = "pass"
+
+# Which names lead to your server, and which ports. "*" stands for one letter or more, "?" for exactly one. The game gets
+# no answer for any other name, and can't connect anywhere else.
+[[route]]
+names = ["login.example-game.com", "*.lobby.example-game.com"]
+tcp = { 443 = 0, 5000 = 1 }     # the game's port = how far after your server's port its own is: here 7000 and 7001
+udp = { 5000 = 1 }
+
+# To the game, every [[route]] is another server. This game asks two of them what the player's router does.
+[[route]]
+names = ["stun2.example-game.com"]
+udp = { 5000 = 2 }
+
+# If your server passes on packets between players whose routers don't let them meet. The README has the format.
+[relay]
+mark = "EXR1"                   # the first four characters of such a packet
+port = 1                        # which of your server's ports it is, one that the game talks to over UDP

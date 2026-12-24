@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""The module's own code on this computer (Windows), with its own name lookup and its own HTTPS, against real servers.
+
+    network_test.py          a whole Infinity on this computer (infinity-dev) and a game's server with this SDK (examples/server.c).
+                             First: cargo build -p infinity -p infinity-dev
+    network_test.py live     only looks: a public page of the real Infinity, with its real name and certificate
+
+tests/network_play.c runs module.c; the connections, the clock and the random numbers come from here. Between the module and
+infinity-dev, which speaks plain HTTP, stands an HTTPS server with a certificate chain like a real one. The module must sign in
+through it as a player whom the game's server then lets in, and refuse every server that isn't right.
+"""
+from __future__ import annotations
+
+import ctypes
+import datetime
+import errno
+import http.client
+import http.server
+import json
+import os
+import select
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+KIT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(KIT), str(KIT / "tools")]
+import build  # noqa: E402
+import config  # noqa: E402
+import roots  # noqa: E402
+
+SDK, TARGET = KIT.parent, KIT.parent / "target"
+PLAYER, PIN, GAME = "Ann", "246810", "examplegame"
+INFINITY = "http://127.0.0.1:7461"  # infinity-dev's usual place
+IDENTITY, SERVER, OTHER = "id.test.invalid", "play.test.invalid", "other.test.invalid"
+AT_IDENTITY, AT_SERVER, AT_OTHER, BUILT_IN = "203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.9"  # made-up addresses, led to 127.0.0.1 below
+ROUTER, PORT = "192.168.1.1", 7000
+NOT_YET, IN_PROGRESS, FAILED = -11, -115, -111  # the console's error numbers
+
+
+class Io(ctypes.Structure):
+    i, p = ctypes.c_int, ctypes.c_void_p
+    _fields_ = [("open", ctypes.CFUNCTYPE(i, i)), ("connect", ctypes.CFUNCTYPE(i, i, ctypes.c_uint32, i)), ("send", ctypes.CFUNCTYPE(i, i, p, i)),
+                ("receive", ctypes.CFUNCTYPE(i, i, p, i)), ("send_to", ctypes.CFUNCTYPE(i, i, p, i, ctypes.c_uint32, i)),
+                ("writable", ctypes.CFUNCTYPE(i, i)), ("error", ctypes.CFUNCTYPE(i, i)), ("close", ctypes.CFUNCTYPE(None, i)),
+                ("pause", ctypes.CFUNCTYPE(None)), ("now", ctypes.CFUNCTYPE(ctypes.c_int64)), ("random", ctypes.CFUNCTYPE(None, p, i))]
+
+
+class Network:
+    """The connections of the module. `places`: made-up address -> port on 127.0.0.1. Without them it is the real internet."""
+
+    def __init__(self, places: dict[str, int] | None) -> None:
+        self.places, self.open_ones, self.answers = places, {}, {}
+        self.clock, self.names, self.asked, self.opened, self.largest_send = time.time, {IDENTITY: AT_IDENTITY, SERVER: AT_SERVER, OTHER: AT_OTHER}, [], 0, 1 << 20
+
+    def open(self, stream: int) -> int:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if stream else socket.SOCK_DGRAM)
+        s.setblocking(False)
+        self.open_ones[s.fileno()] = s
+        self.opened += bool(stream)
+        return s.fileno()
+
+    def connect(self, fd: int, ip: int, port: int) -> int:
+        to = socket.inet_ntoa(struct.pack(">I", ip)), port
+        if self.places is not None:
+            if to[0] not in self.places or port != 443:
+                return FAILED
+            to = "127.0.0.1", self.places[to[0]]
+        e = self.open_ones[fd].connect_ex(to)
+        return 0 if not e else IN_PROGRESS if e in (errno.EINPROGRESS, errno.EWOULDBLOCK, getattr(errno, "WSAEWOULDBLOCK", 0)) else FAILED
+
+    def send(self, fd: int, data: int, size: int) -> int:
+        try:
+            return self.open_ones[fd].send(ctypes.string_at(data, min(size, self.largest_send)))
+        except BlockingIOError:
+            return NOT_YET
+        except OSError:
+            return FAILED
+
+    def receive(self, fd: int, to: int, size: int) -> int:
+        if fd in self.answers:
+            data = self.answers[fd].pop(0) if self.answers[fd] else None
+        else:
+            try:
+                data = self.open_ones[fd].recv(size)
+            except BlockingIOError:
+                data = None
+            except OSError:
+                return FAILED
+        if data is None:
+            return NOT_YET
+        ctypes.memmove(to, data, len(data))
+        return len(data)
+
+    def send_to(self, fd: int, data: int, size: int, ip: int, port: int) -> int:
+        question, server = ctypes.string_at(data, size), socket.inet_ntoa(struct.pack(">I", ip))
+        self.asked.append((server, port))
+        if self.places is None:
+            try:
+                return self.open_ones[fd].sendto(question, (server, port))
+            except OSError:
+                return FAILED
+        waiting, name, at = self.answers.setdefault(fd, []), [], 12
+        while question[at]:
+            name.append(question[at + 1:at + 1 + question[at]].decode())
+            at += 1 + question[at]
+        if server == ROUTER and (address := self.names.get(".".join(name))):  # the player's router; no public one answers
+            waiting += [b"\0\0garbage", question[:2] + b"\x81\x80\0\1\0\1\0\0\0\0" + question[12:] + b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4" + socket.inet_aton(address)]
+        return size
+
+    def writable(self, fd: int) -> int:
+        _, w, x = select.select([], [self.open_ones[fd]], [self.open_ones[fd]], 0)
+        return int(bool(w or x))
+
+    def error(self, fd: int) -> int:
+        return 111 if self.open_ones[fd].getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) else 0
+
+    def close(self, fd: int) -> None:
+        self.answers.pop(fd, None)
+        self.open_ones.pop(fd).close()
+
+    def io(self) -> Io:
+        pause, kinds = 0.02 if self.places is None else 0.002, dict(Io._fields_)
+        do = {"pause": lambda: time.sleep(pause), "now": lambda: int(self.clock()), "random": lambda to, n: ctypes.memmove(to, os.urandom(n), n) and None}
+        return Io(**{k: kinds[k](do.get(k) or getattr(self, k)) for k in kinds})
+
+
+def chain(folder: Path, name: str, hosts: list[str], root: tuple | None = None) -> tuple:
+    """A server certificate for `hosts` as Let's Encrypt makes them: a root, one in between, the server's own. Returns the root."""
+    now, day = datetime.datetime.now(datetime.timezone.utc), datetime.timedelta(days=1)
+    full = lambda n: x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, n)])
+
+    def make(subject: str, key, issuer: str, by, authority: bool) -> x509.Certificate:
+        b = (x509.CertificateBuilder().subject_name(full(subject)).issuer_name(full(issuer)).public_key(key.public_key())
+             .serial_number(x509.random_serial_number()).not_valid_before(now - day).not_valid_after(now + 90 * day)
+             .add_extension(x509.BasicConstraints(authority, None), True))
+        if not authority:
+            b = b.add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts]), False)
+        return b.sign(by, hashes.SHA384())
+
+    root = root or ((k := ec.generate_private_key(ec.SECP384R1())), make(f"Root {name}", k, f"Root {name}", k, True))
+    middle, own = ec.generate_private_key(ec.SECP384R1()), ec.generate_private_key(ec.SECP256R1())
+    issuer, pem = root[1].subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value, lambda c: c.public_bytes(serialization.Encoding.PEM)
+    (folder / f"{name}.pem").write_bytes(pem(make(hosts[0], own, f"Middle {name}", middle, False)) + pem(make(f"Middle {name}", middle, issuer, root[0], True))
+                                         + own.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    return root
+
+
+class Front:
+    """An HTTPS server that keeps its connections open and passes requests for IDENTITY on to infinity-dev."""
+
+    def __init__(self, certificate: Path, versions: tuple = ()) -> None:
+        front = self
+        self.requests, self.break_off = [], False
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version, timeout = "HTTP/1.1", 30
+
+            def log_message(self, *args) -> None:
+                pass
+
+            def handle_any(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                front.requests.append(f"{self.command} {self.path}")
+                if front.break_off:
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{")
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                if self.headers.get("Host") != IDENTITY:
+                    return self.send_error(421)
+                c = http.client.HTTPConnection("127.0.0.1", int(INFINITY.rpartition(":")[2]), timeout=10)
+                c.request(self.command, self.path, body or None, {k: v for k, v in self.headers.items() if k in ("Authorization", "Content-Type")})
+                r = c.getresponse()
+                data = r.read()
+                self.send_response(r.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                c.close()
+
+            do_GET = do_POST = do_DELETE = handle_any
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def finish_request(self, request, client_address) -> None:  # (the handshake in the connection's own thread)
+                try:
+                    super().finish_request(context.wrap_socket(request, server_side=True), client_address)
+                except (OSError, ssl.SSLError):
+                    pass
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        if versions:
+            context.minimum_version, context.maximum_version = versions
+        context.load_cert_chain(certificate)
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+class Checks:
+    failed = 0
+
+    def __call__(self, ok: object, text: str) -> None:
+        self.failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'}  {text}", flush=True)
+
+
+def load(folder: Path, settings: str, authorities: bytes) -> ctypes.CDLL:
+    llvm, out = build.find_llvm(), folder / "network_play.dll"
+    (folder / "inf_roots.h").write_text(roots.as_c(authorities), encoding="ascii")
+    (folder / "inf_config.h").write_text(settings, encoding="utf-8")
+    library = build.bearssl(llvm, ["--target=x86_64-w64-windows-gnu", "-mno-stack-arg-probe"], folder.parent / "bearssl" / "windows")
+    build.run(llvm / "clang", *build.WINDOWS, "-I", folder, *build.INCLUDES, KIT / "tests" / "network_play.c", library, "-o", out)
+    dll = ctypes.CDLL(str(out))
+    dll.play.restype = dll.log_lines.restype = dll.game_server.restype = ctypes.c_char_p
+    return dll
+
+
+def look(dll: ctypes.CDLL, path: str) -> tuple[int, bytes]:
+    body = ctypes.c_char_p()
+    return dll.fetch(0, path.encode(), ctypes.byref(body)), body.value or b""
+
+
+def ask(path: str, body: dict, bearer: str = "") -> dict:
+    request = urllib.request.Request(INFINITY + "/identity/v1" + path, json.dumps(body).encode(), {"Content-Type": "application/json", "Authorization": f"Bearer {bearer}"})
+    return json.loads(urllib.request.urlopen(request, timeout=10).read())
+
+
+def say_to(server: socket.socket, text: str, port: int = PORT) -> str:
+    """One word with examples/server.c, which has a datagram for each thing."""
+    for _ in range(40):  # it may still be waiting for Infinity's keys
+        server.sendto(text.encode(), ("127.0.0.1", port))
+        try:
+            return server.recv(2000).rstrip(b"\0").decode()
+        except (TimeoutError, ConnectionResetError):
+            pass
+    return "nothing"
+
+
+def refusals(check: Checks, dll: ctypes.CDLL, net: Network, front: Front, folder: Path, root: tuple) -> None:
+    """The module's HTTPS: whom it takes, and whom not."""
+    chain(folder, "stranger", [IDENTITY])
+    chain(folder, "other-name", ["example.com"], root)
+    stranger, other = Front(folder / "stranger.pem"), Front(folder / "other-name.pem")
+    newest_only = Front(folder / "good.pem", (ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3))
+    keys = "/identity/v1/keys"
+    check(look(dll, keys)[0] == 200, "a server with the right certificate is accepted")
+    check((ROUTER, 53) in net.asked and len(set(net.asked)) == 5, "the router and four public name servers were asked")
+    net.names.pop(IDENTITY)
+    check(look(dll, keys)[0] == 200, "without a name server it goes to the address that is built in")
+    net.names[IDENTITY], net.largest_send = AT_IDENTITY, 7
+    check(look(dll, keys)[0] == 200, "it works in pieces of 7 bytes too")
+    net.largest_send = 1 << 20
+    seen, right = len(front.requests), net.places[AT_IDENTITY]
+    for text, port in (("another authority", stranger.port), ("a certificate for another name", other.port), ("a server with TLS 1.3 only", newest_only.port),
+                       ("a server that speaks no TLS", int(INFINITY.rpartition(":")[2])), ("nobody at that port", 1)):
+        net.places[AT_IDENTITY] = port
+        check(look(dll, keys)[0] == 0, f"refused: {text}")
+    net.places[AT_IDENTITY] = right
+    for text, clock in (("before the certificate began", time.time() - 9 * 86400), ("after it ended", time.time() + 200 * 86400), ("a clock that was never set", 0)):
+        net.clock = lambda clock=clock: clock
+        check(look(dll, keys)[0] == 0, f"refused: {text}")
+    net.clock = time.time
+    check(not stranger.requests and not other.requests and len(front.requests) == seen, "none of those servers got to see a request")
+    front.break_off = True
+    check(look(dll, keys)[0] == 0, "an answer that breaks off is no answer")
+    front.break_off = False
+    check("look at the console's date and time" in dll.log_lines().decode(), "the log says when the clock is wrong")
+
+
+def main() -> int:
+    if os.name != "nt" or sys.argv[1:] not in ([], ["live"]):
+        sys.exit(__doc__)
+    folder, check = TARGET / "switch" / "network-test", Checks()
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    example, number = config.read(KIT / "example"), lambda ip: f"{struct.unpack('>I', socket.inet_aton(ip))[0]:#x}u"
+    values = {**build.TEST, "CERTIFICATE_NAME": '""', "SERVER_NAME": json.dumps(SERVER), "SERVER_PORT": PORT, "SERVER_IP": number(BUILT_IN),
+              "SERVER_ADDRESS": json.dumps(f"https://{SERVER}:{PORT}"), "IDENTITY_NAME": json.dumps(IDENTITY), "IDENTITY_IP": number(BUILT_IN)}
+    if sys.argv[1:]:
+        dll, net = load(folder, config.defines(example, {**values, **config.site(config.INFINITY, "IDENTITY", True)}), roots.ROOTS.read_bytes()), Network(None)
+        io = net.io()
+        dll.start(ctypes.byref(io))
+        status, body = look(dll, "/identity/v1/keys")
+        check(status == 200 and b'"publicKey"' in body, f"{config.INFINITY} answers with its keys")
+        check("as built in" not in dll.log_lines().decode(), "a name server gave its address")
+        net.clock = lambda: 0
+        check(look(dll, "/identity/v1/keys")[0] == 0, "with a wrong clock it is refused")
+        return check.failed
+
+    network_exe = TARGET / "debug" / "infinity-dev.exe"
+    if not network_exe.is_file() or not (TARGET / "debug" / "infinity.dll").is_file():
+        sys.exit("network test: first, cargo build -p infinity -p infinity-dev")
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", int(INFINITY.rpartition(":")[2]))) == 0:
+            sys.exit("network test: infinity-dev is running already. Stop it first")
+    shutil.copy(TARGET / "debug" / "infinity.dll", folder)
+    subprocess.run([str(build.find_llvm() / "clang.exe"), "-O1", "-I", str(SDK / "include"), str(SDK / "examples" / "server.c"), str(TARGET / "debug" / "infinity.dll.lib"), "-lws2_32",
+                    "-o", str(folder / "server.exe")], check=True)
+    root = chain(folder, "good", [IDENTITY])
+    dll = load(folder, config.defines(example, values), root[1].public_bytes(serialization.Encoding.PEM))
+    front = Front(folder / "good.pem")
+    net = Network({AT_IDENTITY: front.port, BUILT_IN: front.port})
+    io = net.io()
+    dll.start(ctypes.byref(io))
+
+    # Everything that infinity-dev and the servers write stays in this folder.
+    # The servers are told where Infinity is, as `infinity-dev play` does it.
+    here = {**os.environ, "TMP": str(folder), "TEMP": str(folder), "INFINITY_IDENTITY": INFINITY, "INFINITY_BEHOLDER": "http://127.0.0.1:7462", "INFINITY_SCORES": "http://127.0.0.1:7464"}
+    running, logs = [], []
+
+    def start(name: str, at: Path, *command: object) -> None:
+        logs.append(open(folder / f"{name}.log", "w", encoding="utf-8"))
+        running.append(subprocess.Popen([str(c) for c in command], cwd=at, env=here, stdout=logs[-1], stderr=logs[-1], stdin=subprocess.PIPE))
+
+    try:
+        start("infinity", folder, network_exe, "servers", GAME)
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", int(INFINITY.rpartition(":")[2]))) == 0:
+                    break
+            time.sleep(0.1)
+        refusals(check, dll, net, front, folder, root)
+
+        # What the Infinity app does: it signs its player in, and gets the game a key that plays this game and does nothing else.
+        signed = ask("/presence", {"name": PLAYER, "pin": PIN})
+        key = ask("/play-keys", {"game": GAME}, signed["token"])["key"]
+        login = f"v=1\nname={PLAYER}\nkey={key}\nuid={signed['uid']}\n#end\n".encode()
+        for name, port in ((SERVER, PORT), (OTHER, PORT + 1)):
+            (folder / name).mkdir()
+            shutil.copy(folder / "infinity.dll", folder / name)
+            start(name, folder / name, shutil.copy(folder / "server.exe", folder / name), port, f"https://{name}:{port}")  # (each has a key of its own there)
+
+        net.opened, front.requests = 0, []
+        token = dll.play(login).decode()
+        check(token.startswith("nplnid1."), f"the module gets a pass of {len(token)} characters")
+        check(front.requests == ["POST /identity/v1/presence", "POST /identity/v1/tokens", "DELETE /identity/v1/presence"] and net.opened == 1, "in three requests on one connection, and it signs out again")
+        one, two = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        one.settimeout(0.25), two.settimeout(0.25)
+        check(say_to(one, f"pass {token}") == f"in {PLAYER}", "a server with this SDK lets the player in under their name")
+        check(say_to(two, f"pass {token[:-6]}AAAAAA").startswith("out"), "and refuses the pass once it is changed")
+        check(say_to(two, f"pass {token}", PORT + 1).startswith("out"), "another server refuses it: a pass is for one server only")
+        check(dll.play(login.replace(key.encode(), key[:-4].encode() + b"0000")) == b"", "with a wrong key there is no pass")
+
+        ip, port, size = ctypes.c_uint32(), ctypes.c_int(), ctypes.c_uint32()
+        keep = f"v=1\naddress=https://{OTHER}:{PORT + 1}\nname=Other\n#end\n".encode()
+        dll.choose(keep)
+        token = dll.play(login).decode()
+        dll.game_server(ctypes.byref(ip), ctypes.byref(port), ctypes.byref(size))
+        check(socket.inet_ntoa(struct.pack(">I", ip.value)) == AT_OTHER and port.value == PORT + 1, "a server that the player chose is looked up, and the game is led there")
+        check(say_to(two, f"pass {token}", PORT + 1) == f"in {PLAYER}", "that one lets the player in with the new pass")
+        net.names.pop(OTHER)
+        check(dll.play(login) == b"", "no pass for a server that nobody knows")
+        lines = dll.log_lines().decode()
+        check(key not in lines and "nplnid1" not in lines, "the module's log has no secret in it")
+    finally:
+        for p in reversed(running):
+            p.kill()
+            p.wait(10)
+        for log in logs:
+            log.close()
+    if check.failed:
+        print(dll.log_lines().decode(), *((folder / f"{n}.log").read_text(encoding="utf-8", errors="replace")[-800:] for n in ("infinity", SERVER, OTHER)), sep="\n")
+    print("network test: " + (f"{check.failed} failed" if check.failed else "all checks passed"))
+    return check.failed
+
+
+if __name__ == "__main__":
+    code = main()
+    sys.stdout.flush()
+    os._exit(1 if code else 0)  # (the test library stays loaded)
