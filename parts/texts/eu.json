@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Utzi",
+ "infinity.choose_gamertag": "Aukeratu gamertag bat",
+ "infinity.continue": "Jarraitu",
+ "infinity.finish_browser": "Amaitu saioa hastea nabigatzailean.",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "Kode bat lortzen...",
+ "infinity.name_rule": "3 eta 16 artean letra, zenbaki, _ edo -.",
+ "infinity.offline": "Zerbitzariak ez du erantzuten. Egiaztatu konexioa.",
+ "infinity.on_phone": "Mugikorrean? Ireki helbide hau eta idatzi kodea.",
+ "infinity.open_browser": "Ireki nabigatzailean",
+ "infinity.play": "Jokatu",
+ "infinity.reopen": "Ireki nabigatzailea berriro",
+ "infinity.scan": "Mugikorrean? Eskaneatu hau.",
+ "infinity.sign_in": "Hasi saioa",
+ "infinity.sign_out": "Amaitu saioa",
+ "infinity.sign_out_of": "%s saiotik irten?",
+ "infinity.welcome": "Ongi etorri Infinity-ra!"
+}

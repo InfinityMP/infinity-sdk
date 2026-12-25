@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "キャンセル",
+ "infinity.choose_gamertag": "ゲーマータグを決める",
+ "infinity.continue": "続ける",
+ "infinity.finish_browser": "ブラウザーでサインインを完了してください。",
+ "infinity.gamertag": "ゲーマータグ",
+ "infinity.getting_code": "コードを取得中...",
+ "infinity.name_rule": "3〜16文字の英字、数字、_、-。",
+ "infinity.offline": "サーバーが応答しません。接続を確認してください。",
+ "infinity.on_phone": "スマホから？このアドレスを開いてコードを入力してください。",
+ "infinity.open_browser": "ブラウザーで開く",
+ "infinity.play": "プレイ",
+ "infinity.reopen": "ブラウザーをもう一度開く",
+ "infinity.scan": "スマホから？これをスキャンしてください。",
+ "infinity.sign_in": "サインイン",
+ "infinity.sign_out": "サインアウト",
+ "infinity.sign_out_of": "%s からサインアウトしますか？",
+ "infinity.welcome": "Infinityへようこそ！"
+}

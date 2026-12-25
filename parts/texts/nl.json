@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Annuleren",
+ "infinity.choose_gamertag": "Kies een gamertag",
+ "infinity.continue": "Doorgaan",
+ "infinity.finish_browser": "Rond het inloggen af in je browser.",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "Code ophalen...",
+ "infinity.name_rule": "3 tot 16 letters, cijfers, _ of -.",
+ "infinity.offline": "De server antwoordt niet. Controleer je verbinding.",
+ "infinity.on_phone": "Op je telefoon? Open dit adres en typ de code.",
+ "infinity.open_browser": "Openen in de browser",
+ "infinity.play": "Spelen",
+ "infinity.reopen": "Browser opnieuw openen",
+ "infinity.scan": "Op je telefoon? Scan dit.",
+ "infinity.sign_in": "Inloggen",
+ "infinity.sign_out": "Uitloggen",
+ "infinity.sign_out_of": "Uitloggen bij %s?",
+ "infinity.welcome": "Welkom bij Infinity!"
+}

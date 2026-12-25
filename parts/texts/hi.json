@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "रद्द करें",
+ "infinity.choose_gamertag": "गेमरटैग चुनें",
+ "infinity.continue": "जारी रखें",
+ "infinity.finish_browser": "ब्राउज़र में साइन इन पूरा करें।",
+ "infinity.gamertag": "गेमरटैग",
+ "infinity.getting_code": "कोड लिया जा रहा है...",
+ "infinity.name_rule": "3 से 16 अक्षर, अंक, _ या -।",
+ "infinity.offline": "सर्वर जवाब नहीं दे रहा। अपना कनेक्शन जाँचें।",
+ "infinity.on_phone": "फ़ोन पर हैं? यह पता खोलें और कोड लिखें।",
+ "infinity.open_browser": "ब्राउज़र में खोलें",
+ "infinity.play": "खेलें",
+ "infinity.reopen": "ब्राउज़र फिर से खोलें",
+ "infinity.scan": "फ़ोन पर हैं? इसे स्कैन करें।",
+ "infinity.sign_in": "साइन इन करें",
+ "infinity.sign_out": "साइन आउट करें",
+ "infinity.sign_out_of": "%s से साइन आउट करें?",
+ "infinity.welcome": "Infinity में आपका स्वागत है!"
+}

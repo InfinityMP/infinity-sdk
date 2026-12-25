@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Cancel·la",
+ "infinity.choose_gamertag": "Tria un gamertag",
+ "infinity.continue": "Continua",
+ "infinity.finish_browser": "Acaba d'iniciar la sessió al navegador.",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "S'està obtenint un codi...",
+ "infinity.name_rule": "De 3 a 16 lletres, xifres, _ o -.",
+ "infinity.offline": "El servidor no respon. Comprova la connexió.",
+ "infinity.on_phone": "Al mòbil? Obre aquesta adreça i escriu el codi.",
+ "infinity.open_browser": "Obre al navegador",
+ "infinity.play": "Juga",
+ "infinity.reopen": "Torna a obrir el navegador",
+ "infinity.scan": "Al mòbil? Escaneja això.",
+ "infinity.sign_in": "Inicia la sessió",
+ "infinity.sign_out": "Tanca la sessió",
+ "infinity.sign_out_of": "Vols tancar la sessió de %s?",
+ "infinity.welcome": "Benvingut a Infinity!"
+}

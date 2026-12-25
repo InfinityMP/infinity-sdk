@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "إلغاء",
+ "infinity.choose_gamertag": "اختر اسم لاعب",
+ "infinity.continue": "متابعة",
+ "infinity.finish_browser": "أكمل تسجيل الدخول في المتصفح.",
+ "infinity.gamertag": "اسم اللاعب",
+ "infinity.getting_code": "جارٍ الحصول على رمز...",
+ "infinity.name_rule": "من 3 إلى 16 حرفًا أو رقمًا أو _ أو -.",
+ "infinity.offline": "الخادم لا يستجيب. تحقق من اتصالك.",
+ "infinity.on_phone": "على هاتفك؟ افتح هذا العنوان واكتب الرمز.",
+ "infinity.open_browser": "فتح في المتصفح",
+ "infinity.play": "العب",
+ "infinity.reopen": "فتح المتصفح مجددًا",
+ "infinity.scan": "على هاتفك؟ امسح هذا الرمز.",
+ "infinity.sign_in": "تسجيل الدخول",
+ "infinity.sign_out": "تسجيل الخروج",
+ "infinity.sign_out_of": "تسجيل الخروج من %s؟",
+ "infinity.welcome": "مرحبًا بك في Infinity!"
+}

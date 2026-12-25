@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Cancelar",
+ "infinity.choose_gamertag": "Elige un gamertag",
+ "infinity.continue": "Continuar",
+ "infinity.finish_browser": "Termina de iniciar sesión en tu navegador.",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "Obteniendo un código...",
+ "infinity.name_rule": "De 3 a 16 letras, números, _ o -.",
+ "infinity.offline": "El servidor no responde. Revisa tu conexión.",
+ "infinity.on_phone": "¿En el celular? Abre esta dirección y escribe el código.",
+ "infinity.open_browser": "Abrir en el navegador",
+ "infinity.play": "Jugar",
+ "infinity.reopen": "Abrir el navegador otra vez",
+ "infinity.scan": "¿En el celular? Escanea esto.",
+ "infinity.sign_in": "Iniciar sesión",
+ "infinity.sign_out": "Cerrar sesión",
+ "infinity.sign_out_of": "¿Cerrar la sesión de %s?",
+ "infinity.welcome": "¡Bienvenido a Infinity!"
+}

@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "İptal",
+ "infinity.choose_gamertag": "Bir oyuncu etiketi seç",
+ "infinity.continue": "Devam",
+ "infinity.finish_browser": "Girişi tarayıcında tamamla.",
+ "infinity.gamertag": "Oyuncu etiketi",
+ "infinity.getting_code": "Kod alınıyor...",
+ "infinity.name_rule": "3 ila 16 harf, rakam, _ veya -.",
+ "infinity.offline": "Sunucu yanıt vermiyor. Bağlantını kontrol et.",
+ "infinity.on_phone": "Telefonda mısın? Bu adresi aç ve kodu yaz.",
+ "infinity.open_browser": "Tarayıcıda aç",
+ "infinity.play": "Oyna",
+ "infinity.reopen": "Tarayıcıyı yeniden aç",
+ "infinity.scan": "Telefonda mısın? Bunu tara.",
+ "infinity.sign_in": "Giriş yap",
+ "infinity.sign_out": "Çıkış yap",
+ "infinity.sign_out_of": "%s hesabından çıkılsın mı?",
+ "infinity.welcome": "Infinity'ye hoş geldin!"
+}

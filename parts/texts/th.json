@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "ยกเลิก",
+ "infinity.choose_gamertag": "เลือก gamertag",
+ "infinity.continue": "ดำเนินการต่อ",
+ "infinity.finish_browser": "ลงชื่อเข้าใช้ให้เสร็จในเบราว์เซอร์",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "กำลังขอรหัส...",
+ "infinity.name_rule": "ตัวอักษร ตัวเลข _ หรือ - 3 ถึง 16 ตัว",
+ "infinity.offline": "เซิร์ฟเวอร์ไม่ตอบสนอง ตรวจสอบการเชื่อมต่อของคุณ",
+ "infinity.on_phone": "ใช้โทรศัพท์อยู่หรือ เปิดที่อยู่นี้แล้วพิมพ์รหัส",
+ "infinity.open_browser": "เปิดในเบราว์เซอร์",
+ "infinity.play": "เล่น",
+ "infinity.reopen": "เปิดเบราว์เซอร์อีกครั้ง",
+ "infinity.scan": "ใช้โทรศัพท์อยู่หรือ สแกนตรงนี้",
+ "infinity.sign_in": "ลงชื่อเข้าใช้",
+ "infinity.sign_out": "ออกจากระบบ",
+ "infinity.sign_out_of": "ออกจากระบบ %s ไหม",
+ "infinity.welcome": "ยินดีต้อนรับสู่ Infinity!"
+}

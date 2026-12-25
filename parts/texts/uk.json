@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Скасувати",
+ "infinity.choose_gamertag": "Виберіть gamertag",
+ "infinity.continue": "Продовжити",
+ "infinity.finish_browser": "Завершіть вхід у браузері.",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "Отримуємо код...",
+ "infinity.name_rule": "Від 3 до 16 літер, цифр, _ або -.",
+ "infinity.offline": "Сервер не відповідає. Перевірте з'єднання.",
+ "infinity.on_phone": "З телефона? Відкрийте цю адресу й введіть код.",
+ "infinity.open_browser": "Відкрити в браузері",
+ "infinity.play": "Грати",
+ "infinity.reopen": "Відкрити браузер знову",
+ "infinity.scan": "З телефона? Відскануйте це.",
+ "infinity.sign_in": "Увійти",
+ "infinity.sign_out": "Вийти",
+ "infinity.sign_out_of": "Вийти з %s?",
+ "infinity.welcome": "Ласкаво просимо до Infinity!"
+}

@@ -56,6 +56,11 @@ it. When a player, a game or a server is turned away, the SDK says why, in words
 
 > The site's pages for this aren't open yet. Until then, develop with `infinity-dev`, which needs no app.
 
+## Optional parts
+
+[`parts/`](parts/README.md) has what many mods write again and again: an account page that you draw in your game's own look, an
+updater that installs your releases from GitHub, and a bug report that leaves the player's secrets out.
+
 ## What stays yours
 
 The game itself: its rules, its protocol, matchmaking and saves. The SDK carries your packets and doesn't look inside.

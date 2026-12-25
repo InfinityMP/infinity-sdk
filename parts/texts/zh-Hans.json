@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "取消",
+ "infinity.choose_gamertag": "选择玩家代号",
+ "infinity.continue": "继续",
+ "infinity.finish_browser": "请在浏览器中完成登录。",
+ "infinity.gamertag": "玩家代号",
+ "infinity.getting_code": "正在获取代码...",
+ "infinity.name_rule": "3 到 16 个字母、数字、_ 或 -。",
+ "infinity.offline": "服务器没有响应。请检查你的网络连接。",
+ "infinity.on_phone": "在手机上？打开这个地址并输入代码。",
+ "infinity.open_browser": "在浏览器中打开",
+ "infinity.play": "开始游戏",
+ "infinity.reopen": "再次打开浏览器",
+ "infinity.scan": "在手机上？扫描这里。",
+ "infinity.sign_in": "登录",
+ "infinity.sign_out": "退出登录",
+ "infinity.sign_out_of": "要退出 %s 吗？",
+ "infinity.welcome": "欢迎来到 Infinity！"
+}

@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Отмена",
+ "infinity.choose_gamertag": "Выбери ник",
+ "infinity.continue": "Продолжить",
+ "infinity.finish_browser": "Заверши вход в браузере.",
+ "infinity.gamertag": "Ник",
+ "infinity.getting_code": "Получаем код...",
+ "infinity.name_rule": "От 3 до 16 букв, цифр, _ или -.",
+ "infinity.offline": "Сервер не отвечает. Проверь подключение.",
+ "infinity.on_phone": "С телефона? Открой этот адрес и введи код.",
+ "infinity.open_browser": "Открыть в браузере",
+ "infinity.play": "Играть",
+ "infinity.reopen": "Открыть браузер снова",
+ "infinity.scan": "С телефона? Отсканируй это.",
+ "infinity.sign_in": "Войти",
+ "infinity.sign_out": "Выйти",
+ "infinity.sign_out_of": "Выйти из %s?",
+ "infinity.welcome": "Добро пожаловать в Infinity!"
+}

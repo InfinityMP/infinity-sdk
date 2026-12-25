@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "取消",
+ "infinity.choose_gamertag": "選擇玩家代號",
+ "infinity.continue": "繼續",
+ "infinity.finish_browser": "請在瀏覽器中完成登入。",
+ "infinity.gamertag": "玩家代號",
+ "infinity.getting_code": "正在取得代碼...",
+ "infinity.name_rule": "3 到 16 個字母、數字、_ 或 -。",
+ "infinity.offline": "伺服器沒有回應。請檢查你的網路連線。",
+ "infinity.on_phone": "在手機上？開啟這個網址並輸入代碼。",
+ "infinity.open_browser": "在瀏覽器中開啟",
+ "infinity.play": "開始遊玩",
+ "infinity.reopen": "再次開啟瀏覽器",
+ "infinity.scan": "在手機上？掃描這裡。",
+ "infinity.sign_in": "登入",
+ "infinity.sign_out": "登出",
+ "infinity.sign_out_of": "要登出 %s 嗎？",
+ "infinity.welcome": "歡迎來到 Infinity！"
+}

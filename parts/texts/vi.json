@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Hủy",
+ "infinity.choose_gamertag": "Chọn gamertag",
+ "infinity.continue": "Tiếp tục",
+ "infinity.finish_browser": "Hoàn tất đăng nhập trong trình duyệt.",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "Đang lấy mã...",
+ "infinity.name_rule": "Từ 3 đến 16 chữ cái, chữ số, _ hoặc -.",
+ "infinity.offline": "Máy chủ không phản hồi. Hãy kiểm tra kết nối.",
+ "infinity.on_phone": "Đang dùng điện thoại? Mở địa chỉ này và nhập mã.",
+ "infinity.open_browser": "Mở trong trình duyệt",
+ "infinity.play": "Chơi",
+ "infinity.reopen": "Mở lại trình duyệt",
+ "infinity.scan": "Đang dùng điện thoại? Quét mã này.",
+ "infinity.sign_in": "Đăng nhập",
+ "infinity.sign_out": "Đăng xuất",
+ "infinity.sign_out_of": "Đăng xuất khỏi %s?",
+ "infinity.welcome": "Chào mừng đến với Infinity!"
+}

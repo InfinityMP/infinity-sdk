@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "Batal",
+ "infinity.choose_gamertag": "Pilih gamertag",
+ "infinity.continue": "Lanjut",
+ "infinity.finish_browser": "Selesaikan masuk di browser.",
+ "infinity.gamertag": "Gamertag",
+ "infinity.getting_code": "Mengambil kode...",
+ "infinity.name_rule": "3 sampai 16 huruf, angka, _ atau -.",
+ "infinity.offline": "Server tidak menjawab. Periksa koneksimu.",
+ "infinity.on_phone": "Di ponsel? Buka alamat ini dan ketik kodenya.",
+ "infinity.open_browser": "Buka di browser",
+ "infinity.play": "Main",
+ "infinity.reopen": "Buka browser lagi",
+ "infinity.scan": "Di ponsel? Pindai ini.",
+ "infinity.sign_in": "Masuk",
+ "infinity.sign_out": "Keluar",
+ "infinity.sign_out_of": "Keluar dari %s?",
+ "infinity.welcome": "Selamat datang di Infinity!"
+}

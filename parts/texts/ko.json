@@ -1,0 +1,19 @@
+{
+ "infinity.cancel": "취소",
+ "infinity.choose_gamertag": "게이머태그 정하기",
+ "infinity.continue": "계속",
+ "infinity.finish_browser": "브라우저에서 로그인을 마치세요.",
+ "infinity.gamertag": "게이머태그",
+ "infinity.getting_code": "코드를 받는 중...",
+ "infinity.name_rule": "3~16자의 영문자, 숫자, _ 또는 -.",
+ "infinity.offline": "서버가 응답하지 않습니다. 연결을 확인하세요.",
+ "infinity.on_phone": "휴대폰인가요? 이 주소를 열고 코드를 입력하세요.",
+ "infinity.open_browser": "브라우저에서 열기",
+ "infinity.play": "플레이",
+ "infinity.reopen": "브라우저 다시 열기",
+ "infinity.scan": "휴대폰인가요? 이걸 스캔하세요.",
+ "infinity.sign_in": "로그인",
+ "infinity.sign_out": "로그아웃",
+ "infinity.sign_out_of": "%s에서 로그아웃할까요?",
+ "infinity.welcome": "Infinity에 오신 것을 환영합니다!"
+}
