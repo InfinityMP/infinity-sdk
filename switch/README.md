@@ -3,9 +3,10 @@
 For patches that let a Switch game play on your own server, with players who sign in with their Infinity account. You need a
 game that goes online through the console's system, and a server that speaks that game's protocol.
 
-> **Early days.** This comes from two patches that play online on a real console, and builds both of them again, but this
-> version of the code has only run in the tests so far. The interfaces can still change, as in the rest of the SDK. The
-> Infinity app for the Switch, which installs the patches, isn't open to everybody yet.
+> **Early days.** This comes from two patches that play online on a real console. The one with `sign_in = "token"` has been
+> built again from this code and plays there too. The one with `sign_in = "seat"` has only run in the tests since then. The
+> interfaces can still change, as in the rest of the SDK. The Infinity app for the Switch, which installs the patches, isn't
+> open to everybody yet.
 
 It is a kit of its own: nothing in this folder needs the library in the rest of the SDK. Your server does, or
 [plain HTTPS](../docs/protocol.md).
