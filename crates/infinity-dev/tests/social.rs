@@ -119,6 +119,24 @@ fn stranger(name: &str) -> Player {
     p
 }
 
+/// The second time the words are the same, and the game is told all the same.
+#[test]
+fn a_sign_in_that_fails_twice_is_told_twice() {
+    let dir = folder("ida");
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = Settings { accounts: Some(dir.clone()), identity: "http://127.0.0.1:9".into(), ..network().settings(GAME, "x", &dir) };
+    let mut p = Player { inf: Infinity::open(s).unwrap(), name: "ida".into(), log: Default::default(), told: vec![] };
+    p.until("nobody is signed in", |p| p.told.contains(&Told::Account));
+    let mut why = vec![];
+    for _ in 0..2 {
+        p.told.clear();
+        assert_eq!(p.inf.sign_in(), code::WAIT);
+        p.until("why not", |p| p.told.contains(&Told::Account) && !p.inf.me().message.is_empty());
+        why.push(p.inf.me().message.clone());
+    }
+    assert_eq!(why[0], why[1]);
+}
+
 #[test]
 fn a_new_player_signs_in_and_out() {
     let mut p = stranger("gil");

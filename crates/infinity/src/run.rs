@@ -344,8 +344,15 @@ impl Infinity {
 
     /// Starts a sign-in, unless the player is signed in.
     pub fn sign_in(&self) -> i32 {
-        if self.shared.lock().me.sign == Sign::In {
-            return code::OK;
+        {
+            let mut c = self.shared.lock();
+            if c.me.sign == Sign::In {
+                return code::OK;
+            }
+            // What the last one ended with is over: the same words again are news.
+            if c.me.sign == Sign::Out {
+                c.me.message.clear();
+            }
         }
         self.wish(Wish::Begin);
         code::WAIT
@@ -853,6 +860,9 @@ fn ask_identity(shared: &Shared, session: &Session) {
                 me.message = ended.clone();
             }
             let mut c = shared.lock();
+            if me.sign == Sign::Out && c.wishes.iter().any(|w| matches!(w, Wish::Begin)) {
+                me.message.clear();
+            }
             if me.online || me.sign != Sign::In {
                 let player = known.player.as_ref().filter(|_| me.sign == Sign::In).map(|(_, p)| p.clone());
                 c.rooms.signed_in(player, shared.now());

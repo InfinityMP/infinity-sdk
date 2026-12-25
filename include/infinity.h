@@ -140,7 +140,7 @@ typedef struct InfinityAccount {
     char avatar_url[256];
     char code[16];
     char url[256];
-    char message[256];              /* signed out: why the last sign-in did not work, or "" */
+    char message[256];              /* signed out: why the last sign-in did not work, or "". infinity_sign_in empties it */
 } InfinityAccount;
 
 INFINITY_API int infinity_account(Infinity *inf, InfinityAccount *out);
