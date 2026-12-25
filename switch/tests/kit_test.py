@@ -175,6 +175,12 @@ def run(llvm: Path, out: Path) -> bool:
     tool("sign", zipped, "--key", key)
     check(zipped.read_bytes() == first, "and the same once it is signed")
     check.refused("signing twice", lambda: tool("sign", zipped, "--key", key), "signed already")
+    with zipfile.ZipFile(zipped, "w") as z:   # packed again by another tool, which lists the folders too
+        z.writestr("exefs/", b"")
+        for n, data in files.items():
+            z.writestr(n, data)
+    tool("sign", zipped, "--key", key)
+    check(zipped.read_bytes() == first, "a zip that lists its folders gets the same signature, without them")
 
     # The module itself.
     module = nso.in_memory(files["exefs/subsdk4"])
@@ -222,7 +228,11 @@ def run(llvm: Path, out: Path) -> bool:
     # Mistakes in patch.toml.
     good = (mine / "patch.toml").read_text(encoding="utf-8")
     for was, now, says in (('app = "examplegame"', 'app = "Example Game"', "app"), ('name = "Example Game Online"', "", "name is missing"), ("slot = 4", 'slot = "4"', "slot is a number"),
-                           ('version = "0.1.0"', 'version = "1"', "1.2.0"), ('files = "content:/"', 'files = "content"', "files"), ("https://play.example.net:7000", "http://play.example.net", "server"),
+                           ('version = "0.1.0"', 'version = "1"', "1.2.0"), ('files = "content:/"', 'files = "content"', "files"),
+                           ('version = "0.1.0"', 'version = "0.01.0"', "zero in front"), ('version = "0.1.0"', 'version = "0.1.0-rc.01"', "zero in front"), ('version = "0.1.0"', 'version = "0.1.0-a..b"', "1.2.0"),
+                           ('version = "0.1.0"', f'version = "0.1.0-{"a" * 42}"', "47 characters"), ('version = "0.1.0"', 'version = "0.1.0+1"', "1.2.0"), ("Example Game Online", "a" * 64, "63 bytes"),
+                           ("Example Game Online", "\u00e9" * 32, "63 bytes"), ("Example Game Online", "Example ", "a space around it"), ("Example Game Online", "Example \u2605", "plain signs"),
+                           ("Example Game Online", "{Example}", "plain signs"), (f'game_id = "{TITLE}"', f'game_id = "{"0" * 16}"', "aren't all 0"), ("https://play.example.net:7000", "http://play.example.net", "server"),
                            ("7000", "65535", "server"), ("sign_in = ", "sign_on = ", "sign_on"), ('sign_in = "pass"', 'sign_in = "token"', "game.h"), ('sign_in = "pass"', 'sign_in = "x"', "pass, token or seat"),
                            ('sign_in = "pass"', 'sign_in = "seat"', "leave it out"), ('authority = "ca.pem"', "", "needs its authority"), ('authority = "ca.pem"', 'authority = "x.pem"', "authority"),
                            ("udp = { 5000 = 2 }", "udp = { 5000 = 1 }", "tell its answers apart"), ("443 = 0", "443 = 9", "0 to 3"), ("port = 1 ", "port = 3 ", "relay's port"), ('"EXR1"', '"EX"', "four characters"),
@@ -232,6 +242,17 @@ def run(llvm: Path, out: Path) -> bool:
         (mine / "patch.toml").write_text(changed, encoding="utf-8")
         check.refused(f"{was} -> {now}", lambda: tool("make", mine, "--no-tests", "--out", target), says)
     (mine / "patch.toml").write_text(good, encoding="utf-8")
+    for was, now in (("Example Game Online", "\u00c9" + "a" * 61), ('version = "0.1.0"', f'version = "0.1.0-{"a" * 41}"'), ('version = "0.1.0"', 'version = "999999999.0.10-rc.0.x-1.01a"')):
+        (mine / "patch.toml").write_text(good.replace(was, now, 1), encoding="utf-8")
+        p = config.read(mine)
+        check(now in (p.name, f'version = "{p.version}"'), f"{now} is taken")
+    (mine / "patch.toml").write_text(good, encoding="utf-8")
+    known = (mine / "facts.toml").read_text(encoding="utf-8")
+    (mine / "facts.toml").write_text(known.replace('"1.2.4"', '"1.2.3"'), encoding="utf-8")
+    check(len(config.read(mine).builds) == 2 and config.read(mine).versions == ["1.2.3"], "two builds of one version name it once")
+    (mine / "facts.toml").write_text(known.replace('"1.2.4"', '"1.2.4 "'), encoding="utf-8")
+    check.refused("a version with a space behind it", lambda: tool("make", mine, "--no-tests", "--out", target), "as the console shows it")
+    (mine / "facts.toml").write_text(known, encoding="utf-8")
     for option, value in (("--home", "8.8.8.8:7000"), ("--log", "192.168.1.5"), ("--log", "192.168.1.5:70000")):
         check.refused(f"{option} {value}", lambda: tool("make", mine, "--no-tests", "--out", target, option, value), "")
     said = tool("make", mine, "--no-tests", "--out", target, "--home", "192.168.1.5:7000", "--log", "192.168.1.5:7001")

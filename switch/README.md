@@ -156,6 +156,10 @@ infinity patch 1
 <SHA-256>  <file>
 ```
 
+`make` keeps to what the app and Infinity's site take in `patch.json`: a name of up to 63 bytes in letters, digits and plain
+signs, a version such as `1.2.0` or `1.2.0-rc.1`, and up to 8 versions of the game. On Infinity's list the name can't have
+"Infinity" or "official" in it, and every version of your patch needs a link of its own whose file never changes.
+
 The same sources, settings and compiler make the same zip, as long as the servers in it haven't moved. So anybody can check
 that a release is what its source says.
 
