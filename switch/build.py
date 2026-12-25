@@ -246,12 +246,11 @@ def make(a: argparse.Namespace) -> None:
     data = build_module(find_llvm(), p, out / p.app, settings)
     if a.game:
         check(p, data, a.game)
-    versions = [b["version"] for b in p.builds]
-    manifest = {"infinity_patch": 1, "name": p.name, "version": p.version, "game_id": p.game_id, "game_versions": versions, "login": True, "servers": p.app}
+    manifest = {"infinity_patch": 1, "name": p.name, "version": p.version, "game_id": p.game_id, "game_versions": p.versions, "login": True, "servers": p.app}
     own = p.licence.read_text(encoding="utf-8").rstrip() + f"\n\n\n{'=' * 78}\n" if p.licence else ""
     licences = f"{own}The patch contains the Infinity SDK, under this licence:\n\n{(KIT.parent / 'LICENSE').read_text(encoding='utf-8').rstrip()}\n\n\n{'=' * 78}\n" \
                f"and BearSSL (https://www.bearssl.org), under this one:\n\n{(BEARSSL / 'LICENSE.txt').read_text(encoding='utf-8')}"
-    readme = README.format(name=p.name, version=p.version, versions=" or ".join(versions), source=f"\nSource code: {p.source}\n" if p.source else "")
+    readme = README.format(name=p.name, version=p.version, versions=" or ".join(p.versions), source=f"\nSource code: {p.source}\n" if p.source else "")
     files = {"patch.json": json.dumps(manifest, indent=1, ensure_ascii=False).encode() + b"\n", f"exefs/subsdk{p.slot}": data, "LICENSE.txt": licences.encode(), "README.txt": readme.encode()}
     path = out / p.app / "nx-patch.zip"
     patch.pack(path, files, patch.load_key(Path(a.key)) if a.key else None)

@@ -61,7 +61,7 @@ def pack(path: Path, files: dict[str, bytes], key: Ed25519PrivateKey | None) -> 
 
 def sign(path: Path, key: Ed25519PrivateKey) -> None:
     with zipfile.ZipFile(path) as z:
-        files = {n: z.read(n) for n in z.namelist()}
+        files = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}  # other tools list the folders too. They aren't signed
     if "patch.json" not in files or "patch.sig" in files:
         fail(f"{path} is {'signed already' if 'patch.sig' in files else 'no patch'}")
     data = pack(path, files, key)

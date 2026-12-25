@@ -15,6 +15,10 @@ import game
 
 INFINITY = "https://id.infinitymp.dev"
 SIGN_IN = {"pass": 0, "token": 1, "seat": 2}  # as in module.c
+# What the Infinity app and Infinity's site take in patch.json. A pre-release's numbers have no zero in front either.
+NAME = r"[ !#-\[\]-z|~\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u017f\u2013\u2014\u2019\u2122\u00ae]+"
+NUMBER, WORD = r"(0|[1-9]\d{0,8})", r"(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}(-{WORD}(\.{WORD})*)?"
 KEYS = {"name": str, "version": str, "version_file": str, "app": str, "game_id": str, "slot": int, "files": str, "server": str, "authority": str, "certificate_name": str,
         "sign_in": str, "identity": str, "licence": str, "source": str, "out": str, "route": list, "relay": dict}
 
@@ -57,6 +61,11 @@ class Patch:
         return path if path.is_file() else None
 
     @property
+    def versions(self) -> list[str]:
+        """The game's versions, each once: two builds can have the same one."""
+        return list(dict.fromkeys(b["version"] for b in self.builds))
+
+    @property
     def calls(self) -> set[str]:
         return {n for b in self.builds for n in b["calls"]}
 
@@ -97,14 +106,18 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
     if ("version" in t) == ("version_file" in t) and not version:
         raise Wrong(f"{path}: it needs a version, or a version_file with nothing else in it")
     number = version or t.get("version") or file("version_file").read_text(encoding="utf-8").strip()
-    if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", number):
-        raise Wrong(f"the version is {number!r}. It looks like 1.2.0 or 1.2.0-rc.1")
+    if not re.fullmatch(VERSION, number, re.ASCII) or len(number) > 47:
+        raise Wrong(f"the version is {number!r}. It looks like 1.2.0 or 1.2.0-rc.1, without a zero in front of a number, and has up to 47 characters")
     address = r"https://[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?"
-    p = Patch(folder, need("name", r"[^\x00-\x1f]{1,64}", "what players see, up to 64 characters"), number,
+    p = Patch(folder, need("name", NAME, "what players see: letters, digits and plain signs, without quotes, backslashes and braces"), number,
               need("app", r"[a-z0-9]{3,24}", "your app's id on Infinity, 3 to 24 of a-z and 0-9"),
-              need("game_id", r"[0-9A-Fa-f]{16}", "the game's title ID, 16 digits").upper(),
+              need("game_id", r"(?!0{16})[0-9A-Fa-f]{16}", "the game's title ID, 16 digits that aren't all 0").upper(),
               need("files", r"[A-Za-z0-9_@-]{1,15}:/", "what the game calls its own files, such as content:/"),
               need("server", address, "your server's address as it is announced: https://<name>[:<port>]"), game.read_facts(folder / "facts.toml"))
+    if p.name != p.name.strip() or len(p.name.encode()) > 63:
+        fail("name", "what players see, up to 63 bytes (an accented letter takes two), without a space around it")
+    if not 1 <= len(p.versions) <= 8 or not all(re.fullmatch(r"[!-~]([ -~]{0,14}[!-~])?", v) for v in p.versions):
+        raise Wrong(f"{folder / 'facts.toml'}: it has the versions {p.versions}. A patch is for 1 to 8 of them, each as the console shows it, of up to 16 characters")
     p.slot, p.sign_in, p.identity = t.get("slot", 4), t.get("sign_in", "pass"), t.get("identity", INFINITY)
     p.source, p.certificate_name = t.get("source", ""), t.get("certificate_name", "")
     p.licence, p.authority = file("licence"), Path(authority) if authority else file("authority")
