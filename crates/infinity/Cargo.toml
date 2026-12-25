@@ -14,10 +14,12 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 default = ["bundled-tls"]
-# How HTTPS is done, one of the two: by rustls, inside the library, or by Windows, for a game that can't take in what rustls
-# needs (README.md, "Licence"): --no-default-features --features system-tls. infinity-netplay hands the same two on.
+# How HTTPS is done, one of the three: by rustls with ring, inside the library, or without ring, for a game that can't take that
+# in (README.md, "Licence"): by Windows (system-tls), on Linux by rustls with graviola (graviola-tls).
+# infinity-netplay hands the same three on.
 bundled-tls = ["beholder-client/bundled-tls"]
 system-tls = ["beholder-client/system-tls"]
+graviola-tls = ["beholder-client/graviola-tls"]
 # Writes made-up account files: for infinity-dev and the tests, never for a game.
 dev = []
 

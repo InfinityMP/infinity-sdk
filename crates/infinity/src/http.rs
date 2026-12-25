@@ -85,7 +85,7 @@ fn agent(https_only: bool) -> ureq::Agent {
         .https_only(https_only)
         .redirects(0)
         .timeout_connect(CONNECT);
-    // By rustls or by Windows, as the library was built.
+    // With ring or without, as the library was built.
     beholder_client::https::agent(with)
 }
 
@@ -156,7 +156,7 @@ mod tests {
         );
     }
 
-    /// Run by hand, once with each of bundled-tls and system-tls. Which certificates are refused is tried where the agents
+    /// Run by hand, once with each of bundled-tls, system-tls and graviola-tls. Which certificates are refused is tried where the agents
     /// come from, in Beholder's client.
     #[test]
     #[ignore = "asks the real network"]

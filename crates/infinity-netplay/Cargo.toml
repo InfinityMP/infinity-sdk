@@ -17,6 +17,7 @@ default = ["bundled-tls"]
 # How HTTPS is done: crates/infinity/Cargo.toml.
 bundled-tls = ["infinity/bundled-tls"]
 system-tls = ["infinity/system-tls"]
+graviola-tls = ["infinity/graviola-tls"]
 
 [dependencies]
 infinity.workspace = true

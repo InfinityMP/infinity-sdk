@@ -138,16 +138,29 @@ games on it. The ready-made records server, `infinity-scores`, is
 network's own servers. No part of either goes into a game.
 
 **Your game is under the GPL, version 2 only?** The library brings its own HTTPS, and with it
-[`ring`](https://github.com/briansmith/ring), which is under the Apache-2.0 alone: those two licences don't go together. On
-Windows you can have Windows do it instead. Build the library by itself, not together with `infinity-dev`:
+[`ring`](https://github.com/briansmith/ring), which is under the Apache-2.0 alone: those two licences don't go together. Build
+the library without it. By itself, not together with `infinity-dev`:
 
 ```sh
-cargo build --release -p infinity --no-default-features --features system-tls    # or -p infinity-netplay
+# Windows: Windows does the HTTPS
+cargo build --release -p infinity --no-default-features --features system-tls      # or -p infinity-netplay
+# Linux: graviola does what ring did
+cargo build --release -p infinity --no-default-features --features graviola-tls    # or -p infinity-netplay
 ```
 
-It is the same library with the same calls, and it trusts the certificates that Windows trusts. We have tried it on Windows 11
-so far, not on Windows 10 or under Proton. If something else in your build brings `ring` back, it doesn't compile.
+It is the same library with the same calls, and it trusts the certificates that the player's system trusts (on Linux, those that
+`SSL_CERT_FILE` and `SSL_CERT_DIR` name come first). If something else in your build brings `ring` back, it doesn't compile. What
+to know before you choose it:
 
-Every Rust package left in it can be taken under the MIT, the BSD-3-Clause or the Unicode-3.0, and `cargo test` checks that on
-Windows. What it doesn't look at is Rust's own standard library and your compiler's C runtime, which is linked in with Microsoft's
-compiler (`.cargo/config.toml`). This is how we read these licences, not legal advice. On Linux there is no such choice yet.
+- **Windows:** tried on Windows 11 so far, not on Windows 10 or under Proton.
+- **Linux:** [graviola](https://github.com/ctz/graviola) calls itself very new. It needs a processor with AVX2, ADX, BMI and AES: Intel's
+  Core have them since 2015 and AMD's Ryzen since 2017, many older and cheaper ones don't. There, the game runs and stays offline,
+  and the library's log says why. Not tried on a real Steam Deck yet.
+- **Linux, linked statically:** one file of graviola, SHA-3 for x86-64, is under the Apache-2.0 alone. The library doesn't use it, and
+  `libinfinity.so` doesn't contain it. `libinfinity.a` does: link your game with `-Wl,--gc-sections`, and look at the finished program
+  before it is stripped (`nm game | grep -i keccak` must find nothing).
+
+Every Rust package left in it can be taken under the MIT, the BSD-3-Clause, the ISC or the Unicode-3.0, but for that one file.
+`cargo test`, with the same features, checks what the packages say, and that `libinfinity.so` is without that file. What it doesn't
+look at is Rust's own standard library and your compiler's C runtime, which is linked in with Microsoft's compiler
+(`.cargo/config.toml`). This is how we read these licences, not legal advice.

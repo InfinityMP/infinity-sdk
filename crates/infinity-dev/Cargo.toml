@@ -14,9 +14,9 @@ description = "A whole Infinity on one computer, for testing a game."
 infinity = { workspace = true, features = ["bundled-tls", "dev"] }
 infinity-scores.workspace = true
 identity = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "77a18d5a7a7735d448e23a2f4bff8efb1842b87c" }
-beholder = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd" }
-beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd" }
-beholder-relay = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd" }
+beholder = { git = "https://github.com/InfinityMP/beholder", rev = "4345d56dc70aebc41f21d612715711528b8c464b" }
+beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "4345d56dc70aebc41f21d612715711528b8c464b" }
+beholder-relay = { git = "https://github.com/InfinityMP/beholder", rev = "4345d56dc70aebc41f21d612715711528b8c464b" }
 axum = "0.7"
 ed25519-dalek.workspace = true
 getrandom = "0.3"

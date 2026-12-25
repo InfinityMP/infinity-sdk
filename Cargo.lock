@@ -136,7 +136,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "beholder"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=a101aeb4ca160285d3b8b07458f2078067a6c5bd#a101aeb4ca160285d3b8b07458f2078067a6c5bd"
+source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -151,12 +151,17 @@ dependencies = [
 [[package]]
 name = "beholder-client"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=a101aeb4ca160285d3b8b07458f2078067a6c5bd#a101aeb4ca160285d3b8b07458f2078067a6c5bd"
+source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
 dependencies = [
  "base64 0.22.1",
  "beholder-proto",
  "ed25519-dalek",
  "getrandom 0.2.17",
+ "graviola",
+ "openssl-probe",
+ "rustls",
+ "rustls-graviola",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "ureq",
@@ -165,7 +170,7 @@ dependencies = [
 [[package]]
 name = "beholder-core"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=a101aeb4ca160285d3b8b07458f2078067a6c5bd#a101aeb4ca160285d3b8b07458f2078067a6c5bd"
+source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -181,7 +186,7 @@ dependencies = [
 [[package]]
 name = "beholder-mkwmp"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=a101aeb4ca160285d3b8b07458f2078067a6c5bd#a101aeb4ca160285d3b8b07458f2078067a6c5bd"
+source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -194,7 +199,7 @@ dependencies = [
 [[package]]
 name = "beholder-proto"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=a101aeb4ca160285d3b8b07458f2078067a6c5bd#a101aeb4ca160285d3b8b07458f2078067a6c5bd"
+source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -204,7 +209,7 @@ dependencies = [
 [[package]]
 name = "beholder-relay"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=a101aeb4ca160285d3b8b07458f2078067a6c5bd#a101aeb4ca160285d3b8b07458f2078067a6c5bd"
+source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
 dependencies = [
  "base64 0.22.1",
  "beholder-proto",
@@ -630,6 +635,16 @@ dependencies = [
  "r-efi 7.2.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "graviola"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6544c0fd153728df3d9b4e9ff0137db211bd2922dc42fa818b86b19960ef12f"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.4",
 ]
 
 [[package]]
@@ -1495,6 +1510,28 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rustls-graviola"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79daba81c4eb8e5ff0cd7288a6b04ea571a5a8ecbc04e2f5d3361955b0293893"
+dependencies = [
+ "graviola",
+ "rustls",
+]
+
+[[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
 ]
 
 [[package]]
