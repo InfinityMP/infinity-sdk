@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, UdpSocket};
 
 /// What a work built on the network's servers shows.
 pub const ATTRIBUTION: &str =
-    "Built on NobodyPlaysLonelyNow by anarqz, https://github.com/InfinityMP/NobodyPlaysLonelyNow";
+    "Built on Infinity's Identity and Beholder, by anarqz: https://github.com/InfinityMP";
 
 /// The players there are, unless others are asked for.
 pub const PLAYERS: [&str; 4] = ["Ann", "Bob", "Cid", "Dan"];

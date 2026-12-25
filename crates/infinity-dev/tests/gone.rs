@@ -18,7 +18,6 @@ fn names(p: &mut Player) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "needs an Identity service that says whose account is gone"]
 fn results_go_a_day_after_the_account() {
     let (mut ann, mut bob) = (Player::new(0), Player::new(1));
     for (p, score) in [(&mut ann, 9), (&mut bob, 4)] {
