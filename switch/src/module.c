@@ -15,7 +15,7 @@
 // How the server learns who the player is, INF_SIGN_IN
 #define BY_PASS 0   // it takes Infinity's pass as it is
 #define BY_TOKEN 1  // it takes a token with the pass inside, which game.h makes
-#define BY_SEAT 2   // it is one of NobodyPlaysLonelyNow's: a seat server takes the pass, and gives a ticket for as long as the player is there
+#define BY_SEAT 2   // it has a seat server (npln-protocol's): that takes the pass, and gives a ticket for as long as the player is there
 
 #ifdef INF_GAME_FILE
 #include INF_GAME_FILE

@@ -97,8 +97,8 @@ for minutes. The game sends it where it would send its account token. In `patch.
   checks it [by itself](../docs/protocol.md).
 - **`"token"`**: inside a token of the game's own form, when the game or your server wants one. You write `game_token` in a
   `game.h` beside `patch.toml`. [Here is one](tests/games/token/game.h) that makes a JSON Web Token.
-- **`"seat"`**: for a server made with NobodyPlaysLonelyNow. Its seat server takes the pass, gives the game a ticket, and says
-  where to go and which authority to trust. Leave `authority` out.
+- **`"seat"`**: for a server with a seat server, as [npln-protocol](https://github.com/anarqz/npln-protocol) has
+  one. That takes the pass, gives the game a ticket, and says where to go and which authority to trust. Leave `authority` out.
 
 Send the pass over an encrypted connection only: until it runs out, whoever reads it could come in as that player, to that
 server.

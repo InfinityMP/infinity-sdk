@@ -20,7 +20,7 @@ authority = "ca.pem"
 # What your server gets where the game would send its account token.
 #   "pass"   Infinity's pass as it is: infinity_check in infinity_server.h reads it
 #   "token"  something of the game's own with the pass inside, which a game.h beside this file makes
-#   "seat"   a ticket from the seat server of NobodyPlaysLonelyNow
+#   "seat"   a ticket from a seat server (https://github.com/anarqz/npln-protocol has one)
 sign_in = "pass"
 
 # Which names lead to your server, and which ports. "*" stands for one letter or more, "?" for exactly one. The game gets
