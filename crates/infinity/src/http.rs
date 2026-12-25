@@ -79,13 +79,14 @@ impl Default for Http {
 }
 
 fn agent(https_only: bool) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    let with = ureq::AgentBuilder::new()
         // The program and its version; nothing about the player or the computer.
         .user_agent(concat!("infinity-sdk/", env!("CARGO_PKG_VERSION")))
         .https_only(https_only)
         .redirects(0)
-        .timeout_connect(CONNECT)
-        .build()
+        .timeout_connect(CONNECT);
+    // By rustls or by Windows, as the library was built.
+    beholder_client::https::agent(with)
 }
 
 /// Whether `url` names this computer (the only place plain HTTP may go).
@@ -153,6 +154,20 @@ mod tests {
             Http::default().send(Method::Get, "http://id.example.invalid/", &[], None, QUICK).is_err(),
             "HTTPS only"
         );
+    }
+
+    /// Run by hand, once with each of bundled-tls and system-tls. Which certificates are refused is tried where the agents
+    /// come from, in Beholder's client.
+    #[test]
+    #[ignore = "asks the real network"]
+    fn the_network_answers_over_https() {
+        for at in [format!("{}/identity/v1/status", crate::IDENTITY), format!("{}/v2/games", crate::BEHOLDER)] {
+            let http = Http::default();
+            // Twice: the second may use the connection that is still open.
+            for _ in 0..2 {
+                assert!(http.send(Method::Get, &at, &[], None, QUICK).unwrap().ok(), "{at}");
+            }
+        }
     }
 
     #[test]

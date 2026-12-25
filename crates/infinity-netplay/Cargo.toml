@@ -12,6 +12,12 @@ description = "Infinity, for any game that takes a netplay.h provider."
 # cdylib: the plugin; rlib: for the tests.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["bundled-tls"]
+# How HTTPS is done: crates/infinity/Cargo.toml.
+bundled-tls = ["infinity/bundled-tls"]
+system-tls = ["infinity/system-tls"]
+
 [dependencies]
 infinity.workspace = true
 

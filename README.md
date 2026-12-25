@@ -136,3 +136,18 @@ and runs these examples.
 games on it. The ready-made records server, `infinity-scores`, is
 [AGPL-3.0](crates/infinity-scores/LICENSE), and so is [`infinity-dev`](crates/infinity-dev/LICENSE), which contains the
 network's own servers. No part of either goes into a game.
+
+**Your game is under the GPL, version 2 only?** The library brings its own HTTPS, and with it
+[`ring`](https://github.com/briansmith/ring), which is under the Apache-2.0 alone: those two licences don't go together. On
+Windows you can have Windows do it instead. Build the library by itself, not together with `infinity-dev`:
+
+```sh
+cargo build --release -p infinity --no-default-features --features system-tls    # or -p infinity-netplay
+```
+
+It is the same library with the same calls, and it trusts the certificates that Windows trusts. We have tried it on Windows 11
+so far, not on Windows 10 or under Proton. If something else in your build brings `ring` back, it doesn't compile.
+
+Every Rust package left in it can be taken under the MIT, the BSD-3-Clause or the Unicode-3.0, and `cargo test` checks that on
+Windows. What it doesn't look at is Rust's own standard library and your compiler's C runtime, which is linked in with Microsoft's
+compiler (`.cargo/config.toml`). This is how we read these licences, not legal advice. On Linux there is no such choice yet.

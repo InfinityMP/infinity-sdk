@@ -13,6 +13,11 @@ description = "Accounts, friends, rooms and servers for any multiplayer game."
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
+default = ["bundled-tls"]
+# How HTTPS is done, one of the two: by rustls, inside the library, or by Windows, for a game that can't take in what rustls
+# needs (README.md, "Licence"): --no-default-features --features system-tls. infinity-netplay hands the same two on.
+bundled-tls = ["beholder-client/bundled-tls"]
+system-tls = ["beholder-client/system-tls"]
 # Writes made-up account files: for infinity-dev and the tests, never for a game.
 dev = []
 
@@ -22,8 +27,8 @@ beholder-proto.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 serde_json.workspace = true
-# The same HTTPS client as Beholder's, so there is only one.
-ureq = { version = "2", default-features = false, features = ["tls"] }
+# The same HTTPS client as Beholder's, so there is only one: its agents come from beholder_client::https.
+ureq = { version = "2", default-features = false }
 getrandom = "0.3"
 sha2 = "0.10"
 hkdf = "0.12"

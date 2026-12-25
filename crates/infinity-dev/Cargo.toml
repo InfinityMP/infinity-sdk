@@ -11,12 +11,12 @@ license = "AGPL-3.0-or-later"
 description = "A whole Infinity on one computer, for testing a game."
 
 [dependencies]
-infinity = { workspace = true, features = ["dev"] }
+infinity = { workspace = true, features = ["bundled-tls", "dev"] }
 infinity-scores.workspace = true
 identity = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "77a18d5a7a7735d448e23a2f4bff8efb1842b87c" }
-beholder = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
-beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
-beholder-relay = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
+beholder = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd" }
+beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd" }
+beholder-relay = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd" }
 axum = "0.7"
 ed25519-dalek.workspace = true
 getrandom = "0.3"

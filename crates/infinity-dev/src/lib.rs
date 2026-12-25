@@ -125,8 +125,9 @@ fn serve(l: TcpListener, app: Router) {
 fn session_ports() -> Result<((u16, u16), std::net::UdpSocket), String> {
     let bind = |p: u16| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, p));
     let take = |at: u16| bind(at).ok().filter(|_| (at + 1..at + 17).all(|p| bind(p).is_ok()));
-    // Somebody else may have thousands in a row: WSL, for one, keeps a block of them for Linux.
-    [47_000, 38_000, 29_000, 20_000]
+    // Somebody else may have thousands in a row: WSL, for one, keeps a block of them for Linux. And Linux gives any program
+    // that asks for no port in particular one from 32768 on, so those come last.
+    [29_000, 20_000, 47_000, 38_000]
         .iter()
         .flat_map(|from| (0..40).map(move |n| from + n * 17))
         .find_map(|at| take(at).map(|held| ((at + 1, at + 16), held)))

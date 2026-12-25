@@ -11,12 +11,12 @@ repository = "https://github.com/InfinityMP/infinity-sdk"
 publish = false
 
 [workspace.dependencies]
-infinity = { path = "crates/infinity" }
-infinity-netplay = { path = "crates/infinity-netplay" }
+infinity = { path = "crates/infinity", default-features = false }
+infinity-netplay = { path = "crates/infinity-netplay", default-features = false }
 infinity-scores = { path = "crates/infinity-scores" }
 # Beholder's client and wire format (MIT). Pinned: its engine is used directly.
-beholder-client = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
-beholder-proto = { git = "https://github.com/InfinityMP/beholder", rev = "47e680b5f401d46d33b929def89f3e0d04d52e17" }
+beholder-client = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd", default-features = false }
+beholder-proto = { git = "https://github.com/InfinityMP/beholder", rev = "a101aeb4ca160285d3b8b07458f2078067a6c5bd" }
 base64 = "0.22"
 ed25519-dalek = "2"
 serde_json = "1"
