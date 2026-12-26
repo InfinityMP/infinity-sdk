@@ -66,8 +66,9 @@ typedef struct InfinityConfig {
                                        a-z and 0-9. Never the app's secret: whoever has the game could read it */
     const char *version;            /* players meet only with the same one: "1.4.0" */
     const char *data_folder;        /* a folder this game may write to: it keeps a small key there */
-    const char *identity;           /* NULL: Infinity. Another network's Identity service, or infinity-dev's */
-    const char *beholder;           /* NULL: Infinity. The same, for the list of rooms and servers */
+    const char *identity;           /* NULL: the network whose launcher started the game (INFINITY_IDENTITY), else Infinity.
+                                       An address here is that network's Identity service for good, whoever starts it */
+    const char *beholder;           /* NULL: the same (INFINITY_BEHOLDER), for the list of rooms and servers */
     const char *records;            /* the address of the game's records server, which has its leaderboards, as on the app's
                                        page: "https://records.example.net". NULL: the server the game is on has them, the
                                        one of infinity_playing_on. infinity-dev puts its own in place of it */

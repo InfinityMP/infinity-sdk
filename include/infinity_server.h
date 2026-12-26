@@ -26,8 +26,8 @@ typedef struct InfinityServerConfig {
                                        secret_key its key is in there: keep a copy, and let nobody else read it. The
                                        server's own accounts and the network's keys are kept beside it. Two servers never
                                        share one */
-    const char *identity;           /* NULL: Infinity */
-    const char *beholder;           /* NULL: Infinity */
+    const char *identity;           /* NULL: INFINITY_IDENTITY of its environment, else Infinity */
+    const char *beholder;           /* NULL: INFINITY_BEHOLDER of its environment, else Infinity */
     const char *records;            /* the address of the game's records server, for infinity_server_report. NULL: there is
                                        none, as for a server that keeps its leaderboards itself (docs/records.md) */
     void (*log)(void *user, const char *line);

@@ -99,11 +99,12 @@ pub unsafe extern "C" fn infinity_server_open(config: *const InfinityServerConfi
     unsafe {
         out.write(std::ptr::null_mut());
         let Some(c) = config_of(config) else { return code::ARGUMENT };
+        let log = log_of(c.log, c.user);
         let (Some(version), Some(address), Some(key_file)) = (read(c.version), read(c.address), read(c.key_file))
         else {
+            log.line("version, address and key_file are needed, as plain UTF-8");
             return code::ARGUMENT;
         };
-        let log = log_of(c.log, c.user);
 
         let service = |given, usual: &str, var| {
             let given = read(given).filter(|g| !g.is_empty()).map(String::from);

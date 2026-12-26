@@ -174,7 +174,7 @@ fn a_server_the_network_does_not_know_is_told() {
     for (servers, what) in [("listed", "not in the list"), ("anyone", "listed as anybody's server")] {
         assert_eq!(told(&app("public", servers, ours.clone()), true), "");
         let no = told(&app("public", servers, others.clone()), true);
-        assert!(no.contains("not the app examplegame's any more") && no.contains(what), "{no}");
+        assert!(no.contains("not one of the app examplegame's") && no.contains(what), "{no}");
         assert!(!no.contains("nobody gets a pass"), "the app has another secret: {no}");
     }
     let no = told(&app("public", "listed", json!([])), true);

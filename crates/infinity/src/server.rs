@@ -231,7 +231,7 @@ fn unknown_there(apps: &Value, game: &str, address: &str, key: &SigningKey, secr
             "the app {game} has no servers, so nobody gets a pass: its developer changes that on the app's page"
         )),
         (_, servers) if known.is_none() && secret => Some(format!(
-            "the secret this server has is not the app {game}'s any more, so {}: get a new one on the app's page",
+            "the secret this server has is not one of the app {game}'s (mistyped, or ended), so {}: see the app's page",
             match servers {
                 "anyone" => "it is listed as anybody's server",
                 _ if keys.is_empty() => "it is not in the list, and nobody gets a pass",
