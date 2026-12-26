@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < n && i < 3; i++)
                     printf("%u. %s, %lld said\n", rows[i].place, rows[i].name, (long long)rows[i].score);
             }
-            if (e.kind == INFINITY_EV_PASS && e.error) printf("No pass for %s: %d\n", e.text, (int)e.error);
+            if (e.kind == INFINITY_EV_PASS && e.error) printf("No pass for this server: %s\n", e.text);
         }
         if (address[0] && !found && !(found = look_up(address, &at))) return 1;
         if (found && time(NULL) != last) { /* once a second */

@@ -383,40 +383,46 @@ pub unsafe extern "C" fn infinity_poll(inf: *const Infinity, out: *mut InfinityE
     unsafe {
         let Some(size) = size_of_theirs(out) else { return 0 };
         let Some(told) = with(inf, None, Infinity::poll) else { return 0 };
-        let mut e = InfinityEvent::empty();
-        match told {
-            Told::Account | Told::Social(Heard::Me) => e.kind = EV_ACCOUNT,
-            Told::Social(Heard::Friends) => e.kind = EV_FRIENDS,
-            Told::Social(Heard::Invite { from, id, text: t }) => {
-                (e.kind, e.name, e.id, e.text) = (EV_INVITE, text(&from), text(&id), text(&t));
-            }
-            Told::Social(Heard::Asked { name, error, text: t }) => {
-                (e.kind, e.name, e.error, e.text) = (EV_ASKED, text(&name), error, text(&t));
-            }
-            Told::Scores(h) => {
-                let (kind, board, error, words) = match h {
-                    scores::Heard::Rows { board, error, text } => (EV_SCORES, board, error, text),
-                    scores::Heard::Counted { board, error, text } => (EV_COUNTED, board, error, text),
-                };
-                (e.kind, e.id, e.error, e.text) = (kind, text(&board), error, text(&words));
-            }
-            Told::Play(what) if what.contains("://") => (e.kind, e.text) = (EV_PLAY, text(&what)),
-            Told::Play(what) => (e.kind, e.id) = (EV_PLAY, text(&what)),
-            Told::Room(Event::Listings { error, text: t }) => {
-                (e.kind, e.error, e.text) = (EV_LISTINGS, error, text(&t))
-            }
-            Told::Room(Event::Room { error, text: t }) => (e.kind, e.error, e.text) = (EV_ROOM, error, text(&t)),
-            Told::Room(Event::Joined { peer, name }) => (e.kind, e.peer, e.name) = (EV_PEER_JOINED, peer, text(&name)),
-            Told::Room(Event::Left { peer, name, text: t }) => {
-                (e.kind, e.peer, e.name, e.text) = (EV_PEER_LEFT, peer, text(&name), text(&t));
-            }
-            Told::Room(Event::Pass { server, error, .. }) => {
-                (e.kind, e.error, e.text) = (EV_PASS, error, text(&server))
-            }
-        }
-        give(out.cast(), e, size);
+        give(out.cast(), event(told), size);
     }
     1
+}
+
+fn event(told: Told) -> InfinityEvent {
+    let mut e = InfinityEvent::empty();
+    match told {
+        Told::Account | Told::Social(Heard::Me) => e.kind = EV_ACCOUNT,
+        Told::Social(Heard::Friends) => e.kind = EV_FRIENDS,
+        Told::Social(Heard::Invite { from, id, text: t }) => {
+            (e.kind, e.name, e.id, e.text) = (EV_INVITE, text(&from), text(&id), text(&t));
+        }
+        Told::Social(Heard::Asked { name, error, text: t }) => {
+            (e.kind, e.name, e.error, e.text) = (EV_ASKED, text(&name), error, text(&t));
+        }
+        Told::Scores(h) => {
+            let (kind, board, error, words) = match h {
+                scores::Heard::Rows { board, error, text } => (EV_SCORES, board, error, text),
+                scores::Heard::Counted { board, error, text } => (EV_COUNTED, board, error, text),
+            };
+            (e.kind, e.id, e.error, e.text) = (kind, text(&board), error, text(&words));
+        }
+        Told::Play(what) if what.contains("://") => (e.kind, e.text) = (EV_PLAY, text(&what)),
+        Told::Play(what) => (e.kind, e.id) = (EV_PLAY, text(&what)),
+        Told::Room(Event::Listings { error, text: t }) => (e.kind, e.error, e.text) = (EV_LISTINGS, error, text(&t)),
+        Told::Room(Event::Room { error, text: t }) => (e.kind, e.error, e.text) = (EV_ROOM, error, text(&t)),
+        Told::Room(Event::Joined { peer, name }) => (e.kind, e.peer, e.name) = (EV_PEER_JOINED, peer, text(&name)),
+        Told::Room(Event::Left { peer, name, text: t }) => {
+            (e.kind, e.peer, e.name, e.text) = (EV_PEER_LEFT, peer, text(&name), text(&t));
+        }
+        Told::Room(Event::Pass { server, error: code::OK, .. }) => (e.kind, e.text) = (EV_PASS, text(&server)),
+        Told::Room(Event::Pass { server, error, text: t }) => {
+            (e.kind, e.error, e.text) = (EV_PASS, error, text(&t));
+            if server.len() < e.id.len() {
+                e.id = text(&server); // a part of an address would be another server's
+            }
+        }
+    }
+    e
 }
 
 #[unsafe(no_mangle)]
@@ -961,6 +967,20 @@ mod tests {
         assert_eq!(&text::<4>("abcdef"), b"abc\0");
         assert_eq!(&text::<5>("ab\u{20ac}"), b"ab\0\0\0", "the euro sign takes three");
         assert_eq!(&text::<6>("ab\u{20ac}"), b"ab\xe2\x82\xac\0");
+    }
+
+    #[test]
+    fn a_pass_that_is_refused_says_why() {
+        let told = |server: &str, error, text: &str| {
+            event(Told::Room(Event::Pass { server: server.into(), error, text: text.into() }))
+        };
+        let e = told("https://play.example.net", code::OK, "");
+        assert!((e.kind, e.error, e.id[0]) == (EV_PASS, 0, 0) && e.text == text("https://play.example.net"));
+        let e = told("https://play.example.net", code::REFUSED, "You are banned.");
+        assert!((e.kind, e.error) == (EV_PASS, code::REFUSED) && e.text == text("You are banned."));
+        assert_eq!(e.id, text("https://play.example.net"));
+        let long = format!("https://{}.example.net", "a".repeat(60));
+        assert_eq!(told(&long, code::REFUSED, "No.").id[0], 0, "no part of an address");
     }
 
     #[test]

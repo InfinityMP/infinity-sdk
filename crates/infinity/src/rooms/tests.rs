@@ -675,6 +675,29 @@ fn a_server_s_pass_comes_with_an_event() {
 }
 
 #[test]
+fn why_there_is_no_pass_is_told_once() {
+    let mut w = World::new(&["Ann"]);
+    let server = "https://play.example.net:8000";
+    let no = |text: &str| Event::Pass { server: server.into(), error: code::REFUSED, text: text.into() };
+    let failed = |text: &str| Got::Failed(code::REFUSED, text.into());
+    let (now, retry) = (w.now(0), Duration::from_secs(5));
+    let r = &mut w.players[0].rooms;
+    assert_eq!(r.server_pass(server, now), Got::Wait);
+    r.no_pass(server, code::REFUSED, "You are banned.", retry, now);
+    assert_eq!((r.next_event(), r.next_event()), (Some(no("You are banned.")), None));
+    // Until it may be asked again: the same answer at once, and no more events.
+    assert_eq!(r.server_pass(server, now), failed("You are banned."));
+    assert_eq!(r.next_event(), None);
+    // Renewed in vain with nobody waiting for it: the game hears why when it asks.
+    r.no_pass(server, code::REFUSED, "Update the game.", retry, now);
+    assert_eq!(r.next_event(), None);
+    for more in [Some(no("Update the game.")), None] {
+        assert_eq!(r.server_pass(server, now), failed("Update the game."));
+        assert_eq!(r.next_event(), more);
+    }
+}
+
+#[test]
 fn made_up_addresses_stand_for_players() {
     assert_eq!(stand_in(1, 27015).to_string(), "240.0.0.1:27015");
     for peer in [1, 2, 300, 65535] {

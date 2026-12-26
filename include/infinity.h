@@ -93,7 +93,8 @@ enum {                              /* InfinityEvent.kind                 and wh
     INFINITY_EV_ROOM = 5,           /* infinity_room changed: hosting, joined, left, or error */
     INFINITY_EV_PEER_JOINED = 6,    /* peer, name */
     INFINITY_EV_PEER_LEFT = 7,      /* peer, name, text (why) */
-    INFINITY_EV_PASS = 8,           /* infinity_server_pass has one for text (the server), or error */
+    INFINITY_EV_PASS = 8,           /* infinity_server_pass has one for text (the server), or error: then text says why, and
+                                       id is the server ("" when its address is longer than that) */
     INFINITY_EV_PLAY = 9,           /* go there: chosen outside the game, or by infinity_join. id (give it to infinity_join),
                                        or text: a server's address. It can be anybody's server: a game that plays on its
                                        own ones only checks it first */
@@ -313,7 +314,8 @@ INFINITY_API int infinity_next(Infinity *inf, void *out, uint32_t cap, uint8_t i
 #define INFINITY_MAX_PASS 1025      /* the longest pass, with the zero at its end: room for one */
 
 /* A pass that proves to this one server who the player is: INFINITY_OK and the pass, or INFINITY_WAIT and
- * INFINITY_EV_PASS later. It lasts minutes and is renewed by itself: ask again before each use. */
+ * INFINITY_EV_PASS later. It lasts minutes and is renewed by itself: ask again before each use. An error: the network is
+ * asked again after a while, until then every call gives the same error, and INFINITY_EV_PASS says why, once. */
 INFINITY_API int infinity_server_pass(Infinity *inf, const char *address, char *out, uint32_t cap);
 /* The game plays there now, so friends see it and can follow; NULL: it left. */
 INFINITY_API int infinity_playing_on(Infinity *inf, const char *address);

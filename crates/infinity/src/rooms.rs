@@ -547,7 +547,14 @@ impl Rooms {
     pub fn no_pass(&mut self, place: &str, error: i32, text: &str, retry: Duration, now: Now) {
         self.passes.fail(place, error, text, retry, now.at);
         if self.awaited.remove(place) {
-            self.events.push_back(Event::Pass { server: place.into(), error, text: text.into() });
+            self.say_why(place);
+        }
+    }
+
+    /// Tells the game once why there is no pass for this server.
+    fn say_why(&mut self, place: &str) {
+        if let Some((error, text)) = self.passes.untold(place) {
+            self.events.push_back(Event::Pass { server: place.into(), error, text });
         }
     }
 
@@ -879,8 +886,10 @@ impl Rooms {
             return Got::Failed(code::SIGNED_OUT, "Sign in to Infinity first.".into());
         }
         let got = self.passes.get(address, now.at);
-        if got == Got::Wait {
-            self.awaited.insert(address.into());
+        match got {
+            Got::Wait => _ = self.awaited.insert(address.into()),
+            Got::Failed(..) => self.say_why(address), // one that was renewed in vain, with nobody waiting for it
+            Got::Pass(_) => {}
         }
         got
     }

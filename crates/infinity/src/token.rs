@@ -176,6 +176,8 @@ struct Pass {
     used: Instant,
     /// Why there is none, for whoever waits for it.
     failed: Option<(i32, String)>,
+    /// The game heard why.
+    told: bool,
     retry: Instant,
 }
 
@@ -201,6 +203,7 @@ impl Passes {
             renew: now,
             used: now,
             failed: None,
+            told: false,
             retry: now,
         });
         p.used = now;
@@ -237,8 +240,16 @@ impl Passes {
     pub fn fail(&mut self, audience: &str, error: i32, why: &str, retry: Duration, now: Instant) {
         if let Some(p) = self.0.get_mut(audience) {
             p.failed = Some((error, why.into()));
+            p.told = false;
             p.retry = now + retry;
         }
+    }
+
+    /// Why there is none: the first time that this is asked after each failure.
+    pub fn untold(&mut self, audience: &str) -> Option<(i32, String)> {
+        let p = self.0.get_mut(audience).filter(|p| !p.told)?;
+        p.told = p.failed.is_some();
+        p.failed.clone()
     }
 
     /// Another player signed in: none of them holds any more.
