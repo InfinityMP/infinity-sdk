@@ -79,7 +79,8 @@ class Case:
         self.sh_bytes = pathlib.Path(args.sh).read_bytes().replace(b"\r\n", b"\n") if args.sh else None
         self.game = self.work / "Game"
         self.mod = self.game / "mods" / ID
-        self.runtime = self.game / "runtime" / "bin" / ("runtime" + EXT)
+        # one game has its program in a folder of its own, the other beside mods/
+        self.runtime = self.game / "runtime" / "bin" / ("runtime" + EXT) if signed else self.game / ("game" + EXT)
         self.env = dict(__import__("os").environ, **{ENV + "_UPDATER_QUIET": "1", "UPDATE_GAME_DATA": str(self.work / "data")})
         self.env.pop(ENV + "_UPDATE_API", None)
 
@@ -94,7 +95,7 @@ class Case:
     def new_files(self, version=NEW):
         files = {"mod.json": mod_json(version), "hooks.txt": f"# hooks of {version}\n".encode(),
                  "plugin/" + ID + (".dll" if WINDOWS else ".so"): f"library {version} ".encode() * 700,
-                 "README.txt": b"new in this version\n", UPDATER: self.updater_bytes}
+                 "README.txt": b"new in this version\n", UPDATER: self.updater_bytes + b"\0"}   # another updater: it replaces and undoes itself
         if self.sh_bytes:
             files[ID + "-updater.sh"] = self.sh_bytes
         return files
@@ -110,7 +111,7 @@ class Case:
             p.write_bytes(data)
         if not WINDOWS:
             (self.mod / UPDATER).chmod(0o755)
-        self.runtime.parent.mkdir(parents=True)
+        self.runtime.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.game_exe, self.runtime)
         (self.game / "game.txt").write_text("the game's own\n")
 

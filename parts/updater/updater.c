@@ -467,8 +467,8 @@ static void ui_close(const char *problem) { (void)problem; }
 #endif
 
 // ---- the game's processes
-// A program in a folder below the game's: not one beside mods/, which may be a launcher that stays open (when it is the game,
-// --wait-pid names it), and nothing under mods/ (this program).
+// Whether the game still runs, when nobody says which program it is: one in a folder below the game's. Not one beside mods/, which
+// may be a launcher that stays open, and nothing under mods/ (this program). The program that --wait-pid names may be beside mods/ too.
 #ifdef _WIN32
 #include <winternl.h>
 static int infp_upd_rt_game_prefix(wchar_t *out) {   // the game's folder as the system spells it, a separator at its end
@@ -481,10 +481,12 @@ static int infp_upd_rt_game_prefix(wchar_t *out) {   // the game's folder as the
     wcscpy(out, full);
     return 1;
 }
-static int infp_upd_rt_is_runtime(const wchar_t *image, const wchar_t *prefix) {
+static int infp_upd_rt_in_game(const wchar_t *image, const wchar_t *prefix) {
     size_t n = wcslen(prefix);
-    if (_wcsnicmp(image, prefix, n)) return 0;
-    return wcschr(image + n, L'\\') && _wcsnicmp(image + n, L"mods\\", 5);
+    return !_wcsnicmp(image, prefix, n) && _wcsnicmp(image + n, L"mods\\", 5);
+}
+static int infp_upd_rt_is_runtime(const wchar_t *image, const wchar_t *prefix) {
+    return infp_upd_rt_in_game(image, prefix) && wcschr(image + wcslen(prefix), L'\\');
 }
 static int infp_upd_rt_game_running(void) {
     wchar_t prefix[PATH_CAP], image[PATH_CAP], w[PATH_CAP];
@@ -508,7 +510,7 @@ static int infp_upd_rt_game_running(void) {
     return running;
 }
 // The game that started this program (--wait-pid), while it still runs: its program and its command line, for
-// --restart. Only a runtime of this game's folder is ever started again.
+// --restart. Only a program of this game's folder, and none of a mod, is ever started again.
 static wchar_t infp_upd_rt_exe[PATH_CAP], *infp_upd_rt_cmd;
 static void infp_upd_rt_remember_game(void) {
     wchar_t prefix[PATH_CAP], w[PATH_CAP];
@@ -518,7 +520,7 @@ static void infp_upd_rt_remember_game(void) {
     DWORD n = PATH_CAP;
     if (QueryFullProcessImageNameW(h, 0, infp_upd_rt_exe, &n)) {
         if (GetLongPathNameW(infp_upd_rt_exe, w, PATH_CAP) - 1 < PATH_CAP - 1) wcscpy(infp_upd_rt_exe, w);
-        if (!infp_upd_rt_is_runtime(infp_upd_rt_exe, prefix)) infp_upd_rt_exe[0] = 0;
+        if (!infp_upd_rt_in_game(infp_upd_rt_exe, prefix)) infp_upd_rt_exe[0] = 0;
     } else {
         infp_upd_rt_exe[0] = 0;
     }
@@ -558,10 +560,12 @@ static int infp_upd_rt_game_prefix(char *out) {
     if (!realpath(C.game, real)) return 0;
     return snprintf(out, PATH_CAP, "%s/", real) < PATH_CAP;
 }
-static int infp_upd_rt_is_runtime(const char *image, const char *prefix) {
+static int infp_upd_rt_in_game(const char *image, const char *prefix) {
     size_t n = strlen(prefix);
-    if (strncmp(image, prefix, n)) return 0;
-    return strchr(image + n, '/') && strncmp(image + n, "mods/", 5);
+    return !strncmp(image, prefix, n) && strncmp(image + n, "mods/", 5);
+}
+static int infp_upd_rt_is_runtime(const char *image, const char *prefix) {
+    return infp_upd_rt_in_game(image, prefix) && strchr(image + strlen(prefix), '/');
 }
 static int infp_upd_rt_game_running(void) {
     Path prefix, link, image;
@@ -590,7 +594,7 @@ static void infp_upd_rt_remember_game(void) {
     snprintf(link, PATH_CAP, "/proc/%lu/exe", C.wait_pid);
     ssize_t n = readlink(link, infp_upd_rt_exe, PATH_CAP - 1);
     infp_upd_rt_exe[n > 0 ? n : 0] = 0;
-    if (!infp_upd_rt_is_runtime(infp_upd_rt_exe, prefix)) infp_upd_rt_exe[0] = 0;
+    if (!infp_upd_rt_in_game(infp_upd_rt_exe, prefix)) infp_upd_rt_exe[0] = 0;
     snprintf(link, PATH_CAP, "/proc/%lu/cwd", C.wait_pid);
     n = readlink(link, infp_upd_rt_cwd, PATH_CAP - 1);
     infp_upd_rt_cwd[n > 0 ? n : 0] = 0;
@@ -800,6 +804,16 @@ static int plan_file(char root, const char *rel, const uint8_t *data, size_t n, 
     return 1;
 }
 
+// A file of the new version goes. Windows doesn't delete a program that runs, and this one may be it: it moves out of the way,
+// into a folder that the next run empties. Not under new/, which this run may still fill.
+#define UNDONE "undone"
+static int undo_new(const Step *s, const char *dest) {
+    Path sub, aside;
+    if (x_remove(dest)) return 1;
+    snprintf(sub, PATH_CAP, UNDONE "/%c/%s", s->root, s->rel);
+    return join(aside, C.work, sub) && x_mkdirs_for(aside) && x_rename(dest, aside);
+}
+
 // Undoes the first n steps, last first. A step that was written down but not (or half) done is undone as far as it
 // went. Returns how many files could not be put back.
 static int roll_back(int n) {
@@ -809,11 +823,11 @@ static int roll_back(int n) {
         Path dest, fresh, backup;
         if (!step_paths(s, dest, fresh, backup)) continue;
         if (s->op == 'A') {
-            if (x_kind(dest) == 1 && !x_remove(dest)) failed++, logf_("rollback: cannot remove %s", dest);
+            if (x_kind(dest) == 1 && !undo_new(s, dest)) failed++, logf_("rollback: cannot remove %s", dest);
             continue;
         }
         if (x_kind(backup) != 1) continue;   // the old file never left
-        if ((x_kind(dest) && !x_remove(dest)) || !x_rename(backup, dest)) failed++, logf_("rollback: cannot put back %s", dest);
+        if ((x_kind(dest) && !undo_new(s, dest)) || !x_rename(backup, dest)) failed++, logf_("rollback: cannot put back %s", dest);
     }
     return failed;
 }
@@ -998,6 +1012,7 @@ static int run(void) {
     Path stage, path, fresh;
     join(stage, C.work, "stage");
     join(fresh, C.work, "new");
+    if (join(path, C.work, UNDONE)) x_rmtree(path);
 
     // an update that was cut short in the middle of its swap (a crash, the power): everything back first
     int before = manifest_load();
