@@ -98,7 +98,7 @@ impl Net {
     fn app(&self) -> (String, String) {
         let fields = json!({"name": "Test Game", "contact": "dev@example.net", "description": "A game.", "rooms": true, "servers": "listed",
             "gameSource": "https://git.example.net/game", "serverSource": "https://git.example.net/server"});
-        let made = self.site(DEV, Method::Post, "apps", json!({"id": "testgame", "kind": "game", "fields": fields}));
+        let made = self.site(DEV, Method::Post, "apps", json!({"id": "testgame", "fields": fields}));
         let server = self.site(DEV, Method::Post, "apps/testgame/servers", json!({"name": "Europe", "address": AT}));
         (made["appKey"].as_str().unwrap().into(), server["secretKey"].as_str().unwrap().into())
     }
