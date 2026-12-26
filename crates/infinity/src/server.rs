@@ -15,7 +15,7 @@ use crate::scores::{LINES, Line, board_ok, once};
 use crate::token::{Bad, Keyring, Player};
 use crate::{Log, base, canonical, clean, code};
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::{STANDARD as B64, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use beholder_proto::{
     Announce, default_version_ok, listing_id, meta_ok, public_key_b64, region_ok, sign, valid_endpoint,
 };
@@ -179,6 +179,18 @@ fn unix() -> u64 {
 /// Windows' word for a file somebody else has open.
 const SHARED: i32 = if cfg!(windows) { 32 } else { i32::MIN };
 
+/// A key's 32 bytes as base64, in either alphabet, padded or not: what other servers of the network keep is read too.
+fn seed_in(text: &[u8]) -> Option<[u8; 32]> {
+    let text = text.iter().map(|b| match b {
+        b'-' => b'+',
+        b'_' => b'/',
+        b => *b,
+    });
+    let text: Vec<u8> = text.collect();
+    let end = text.iter().rposition(|b| *b != b'=')? + 1;
+    STANDARD_NO_PAD.decode(&text[..end]).ok()?.try_into().ok()
+}
+
 /// The server's key: the one it was given, else that in the file, made when there is none. The file stays locked while the
 /// server runs: two with one key would take each other's place in the list.
 fn own_key(path: &Path, given: Option<SigningKey>) -> Result<(SigningKey, File), String> {
@@ -209,7 +221,7 @@ fn own_key(path: &Path, given: Option<SigningKey>) -> Result<(SigningKey, File),
     // Never written over: it may be the one the network knows as official.
     // Servers from before the SDK kept the bare 32 bytes.
     let bare = <[u8; 32]>::try_from(kept.as_slice()).ok();
-    let seed = bare.or_else(|| B64.decode(kept.trim_ascii()).ok()?.try_into().ok());
+    let seed = bare.or_else(|| seed_in(kept.trim_ascii()));
     let seed = seed.ok_or_else(|| format!("{}: this is not a server's key", path.display()))?;
     Ok((SigningKey::from_bytes(&seed), file))
 }

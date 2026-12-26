@@ -95,6 +95,12 @@ fn the_key_is_made_once_and_never_shared_or_lost() {
         std::fs::write(&path, kept).unwrap();
         assert_eq!(own_key(&path, None).unwrap().0.to_bytes(), key.to_bytes());
     }
+    // As other servers of the network write theirs. This one has letters that the two alphabets write differently.
+    let seed = [0xfb; 32];
+    for kept in ["-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s", "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="] {
+        std::fs::write(&path, format!("{kept}\n")).unwrap();
+        assert_eq!(own_key(&path, None).unwrap().0.to_bytes(), seed, "{kept}");
+    }
 }
 
 /// The key from the app's page: it says the game, and nothing of it is kept or told.
