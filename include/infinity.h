@@ -314,8 +314,9 @@ INFINITY_API int infinity_next(Infinity *inf, void *out, uint32_t cap, uint8_t i
 #define INFINITY_MAX_PASS 1025      /* the longest pass, with the zero at its end: room for one */
 
 /* A pass that proves to this one server who the player is: INFINITY_OK and the pass, or INFINITY_WAIT and
- * INFINITY_EV_PASS later. It lasts minutes and is renewed by itself: ask again before each use. An error: the network is
- * asked again after a while, until then every call gives the same error, and INFINITY_EV_PASS says why, once. */
+ * INFINITY_EV_PASS later. It lasts minutes and is renewed by itself: ask again before each use. INFINITY_SIGNED_OUT:
+ * nobody is signed in, and no event comes. Another error: the network is asked again after a while, and until then every
+ * call gives the same error. INFINITY_EV_PASS says why, once for each time that the network was asked. */
 INFINITY_API int infinity_server_pass(Infinity *inf, const char *address, char *out, uint32_t cap);
 /* The game plays there now, so friends see it and can follow; NULL: it left. */
 INFINITY_API int infinity_playing_on(Infinity *inf, const char *address);

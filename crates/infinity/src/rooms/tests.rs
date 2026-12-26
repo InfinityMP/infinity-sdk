@@ -695,6 +695,14 @@ fn why_there_is_no_pass_is_told_once() {
         assert_eq!(r.server_pass(server, now), failed("Update the game."));
         assert_eq!(r.next_event(), more);
     }
+    // Another player signs in while one waits: whoever waits hears that there is none.
+    let bob = Player { name: "Bob".into(), id: "uid-Bob".into(), since: UNIX, until: UNIX + 600 };
+    let other = "https://other.example.net";
+    assert_eq!(r.server_pass(other, now), Got::Wait);
+    r.signed_in(Some(bob), now);
+    r.no_pass(other, code::REFUSED, "Too late.", retry, now);
+    let told = Event::Pass { server: other.into(), error: code::REFUSED, text: "Too late.".into() };
+    assert_eq!((r.next_event(), r.next_event()), (Some(told), None));
 }
 
 #[test]

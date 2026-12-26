@@ -547,7 +547,9 @@ impl Rooms {
     pub fn no_pass(&mut self, place: &str, error: i32, text: &str, retry: Duration, now: Now) {
         self.passes.fail(place, error, text, retry, now.at);
         if self.awaited.remove(place) {
-            self.say_why(place);
+            // Also when another player signed in meanwhile, and that pass is forgotten.
+            let _ = self.passes.untold(place);
+            self.events.push_back(Event::Pass { server: place.into(), error, text: text.into() });
         }
     }
 
