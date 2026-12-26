@@ -3,8 +3,8 @@
  *   server <port> [address] [own]
  *
  * The address is the one players connect to, https://play.example.net:7000 for one. Without it, this computer's. With
- * "own", players may also come in with a name and a PIN for this server alone. On a real network, the server's secret key
- * from the app's page is in the environment, as SECRET_KEY.
+ * "own", players may also come in with a name and a PIN for this server alone. On a real network, the app's secret, from its page, is
+ * in the environment, as SECRET_KEY: the same for all servers of the game's developer, and what makes them official.
  *
  * The game brings its own protocol. This one has a datagram for each thing: "pass <pass>", "say <text>" and "here " come
  * from players, "in <name>", "text <line>" and "out <why>" go to them. A real game sends the pass over a connection that
@@ -118,7 +118,7 @@ int main(int argc, char **argv) {
                                    .key_file = "server.key",
                                    .log = on_log,
                                    .secret_key = getenv("SECRET_KEY")};
-    if (!config.secret_key) printf("SECRET_KEY is not set. infinity-dev needs none; Infinity itself does.\n");
+    if (!config.secret_key) printf("SECRET_KEY is not set, so this is no official server. infinity-dev needs none.\n");
     if (infinity_server_open(&config, &net) != INFINITY_OK) return 1;
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);

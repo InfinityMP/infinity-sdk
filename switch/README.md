@@ -63,7 +63,7 @@ After an update of the game, do the same with the new files: the patch then work
 
 | Setting | What to put there |
 | --- | --- |
-| `app` | Your app's id on Infinity |
+| `app` | Your app's short name on Infinity |
 | `server` | Where players go who picked no server: its address, letter for letter as it announces itself. Players get passes only for [servers that Infinity knows](../docs/protocol.md) |
 | `[[route]]` | Which names lead to your server, and on which ports. The game's port 443 with `443 = 0` goes to your server's own port, with `= 1` to the one after it, up to 3 |
 | `authority` | The authority that signed your server's certificate (PEM). It may be one that you made yourself |
@@ -132,7 +132,7 @@ strangers can send their traffic through you.
 
 | File | |
 | --- | --- |
-| `patch.json` | For which game and versions it is, and your app's id |
+| `patch.json` | For which game and versions it is, and your app's short name |
 | `exefs/subsdk4` | The module. Another number if you changed `slot` |
 | `LICENSE.txt`, `README.txt` | Yours, this SDK's and BearSSL's licences, and a few words for whoever opens it |
 | `patch.sig` | Who made it, if you signed it |

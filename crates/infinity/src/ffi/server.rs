@@ -331,7 +331,7 @@ mod tests {
         crate::ffi::tests::compiles("server", &(c + "_Static_assert(INFINITY_OWN_ACCOUNTS == 1, \"own accounts\");\n"));
     }
 
-    /// A program built with the header from before secret keys has a shorter config, and whatever comes after it.
+    /// A program built with the header from before secrets has a shorter config, and whatever comes after it.
     #[test]
     fn an_older_config_has_no_secret_key() {
         // SAFETY: zeros are no texts and no function.

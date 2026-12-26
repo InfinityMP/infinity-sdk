@@ -3,7 +3,7 @@
 
 name = "Example Game Online"
 version = "0.1.0"               # or version_file = "../VERSION"
-app = "examplegame"             # your app's id on Infinity
+app = "examplegame"             # your app's short name on Infinity
 game_id = "0100000000000000"    # the game's title ID, 16 digits
 slot = 4                        # the patch is exefs/subsdk4: a number that the game itself doesn't use
 files = "content:/"             # what the game calls its own files. The app leaves the player's login among them

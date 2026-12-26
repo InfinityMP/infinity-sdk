@@ -44,12 +44,12 @@ The code here is MIT: use it in any project, with any network. **Infinity's own 
 open source**, and playing online there never costs anything.
 
 On that network each game is an app, which its developer makes on Infinity's site and which carries a name, a description
-and a picture for players. It gives you two kinds of keys:
+and a picture for players. You get two things with it, an App ID and a secret:
 
 | Key | Where it goes | Secret? |
 | --- | --- | --- |
 | `app_<id>_...` | In the game, mod or launcher: `app_key` in `infinity.h`, or one of `keys` in `netplay.h` | No |
-| `secret_<id>_...` | On your server, one for each: `secret_key` in `infinity_server.h` | Yes. The site shows it once and keeps only its public half |
+| `secret_<id>_...` | On your own servers, the same on all of them: `secret_key` in `infinity_server.h`. It makes them official, wherever they run | Yes. The site shows it once and keeps only its public half |
 
 A new app is in test: you and the players you send a link to can use it. It opens to everybody once Infinity has looked at
 it. When a player, a game or a server is turned away, the SDK says why, in words you can show.

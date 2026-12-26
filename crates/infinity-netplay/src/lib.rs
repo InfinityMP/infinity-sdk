@@ -753,7 +753,7 @@ unsafe fn table_of(p: *const NetplayGame) -> Option<NetplayGame> {
 }
 
 /// Infinity's key among those a game has. Without one, its id: Infinity then says in the game that it isn't registered, and
-/// a network without apps takes it as it is. A server's secret key goes on too, so that the log says what it does there.
+/// a network without apps takes it as it is. An app's secret goes on too, so that the log says what it does there.
 fn key_of<'a>(keys: &'a str, id: &'a str) -> &'a str {
     let of = |good: fn(&str) -> bool| keys.split_ascii_whitespace().find(|k| good(k));
     of(infinity::app::has_secret).or_else(|| of(|k| k.starts_with("app_"))).unwrap_or(id)

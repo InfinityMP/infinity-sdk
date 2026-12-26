@@ -142,12 +142,11 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "beholder"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "beholder-core",
- "beholder-mkwmp",
  "ed25519-dalek",
  "tokio",
  "toml",
@@ -157,7 +156,7 @@ dependencies = [
 [[package]]
 name = "beholder-client"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "base64 0.22.1",
  "beholder-proto",
@@ -176,7 +175,7 @@ dependencies = [
 [[package]]
 name = "beholder-core"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -185,27 +184,15 @@ dependencies = [
  "getrandom 0.2.17",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "toml",
 ]
 
 [[package]]
-name = "beholder-mkwmp"
-version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "beholder-core",
- "ed25519-dalek",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "beholder-proto"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -215,7 +202,7 @@ dependencies = [
 [[package]]
 name = "beholder-relay"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=4345d56dc70aebc41f21d612715711528b8c464b#4345d56dc70aebc41f21d612715711528b8c464b"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "base64 0.22.1",
  "beholder-proto",
@@ -899,7 +886,7 @@ dependencies = [
 [[package]]
 name = "identity"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/identity?rev=a92f88c817fd61be124c78de0acb81cb126a4996#a92f88c817fd61be124c78de0acb81cb126a4996"
+source = "git+https://github.com/InfinityMP/identity?rev=57da0acbb42606c7f1cda7cbacb3b88c9d8be4fe#57da0acbb42606c7f1cda7cbacb3b88c9d8be4fe"
 dependencies = [
  "argon2",
  "axum",
@@ -922,7 +909,7 @@ dependencies = [
 [[package]]
 name = "identity-config"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/identity?rev=a92f88c817fd61be124c78de0acb81cb126a4996#a92f88c817fd61be124c78de0acb81cb126a4996"
+source = "git+https://github.com/InfinityMP/identity?rev=57da0acbb42606c7f1cda7cbacb3b88c9d8be4fe#57da0acbb42606c7f1cda7cbacb3b88c9d8be4fe"
 dependencies = [
  "serde",
  "toml",
@@ -931,7 +918,7 @@ dependencies = [
 [[package]]
 name = "identity-token"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/identity?rev=a92f88c817fd61be124c78de0acb81cb126a4996#a92f88c817fd61be124c78de0acb81cb126a4996"
+source = "git+https://github.com/InfinityMP/identity?rev=57da0acbb42606c7f1cda7cbacb3b88c9d8be4fe#57da0acbb42606c7f1cda7cbacb3b88c9d8be4fe"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

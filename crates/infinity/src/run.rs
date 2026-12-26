@@ -48,7 +48,7 @@ const BEHOLDER_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Default)]
 pub struct Settings {
-    /// The game's app key, or its id alone on a network without apps: [`AppKey`].
+    /// The game's App ID, or its id alone on a network without apps: [`AppKey`].
     pub app_key: String,
     pub version: String,
     /// Where this game's own key is kept.
@@ -248,14 +248,14 @@ fn room_key(folder: &Path, log: &Log) -> (SigningKey, Option<File>) {
 impl Infinity {
     /// None: the settings are no good, which the log explains, or the system gives no threads.
     pub fn open(s: Settings) -> Option<Infinity> {
-        let app = AppKey::read(&s.app_key).inspect_err(|why| s.log.line(&format!("the app key: {why}"))).ok()?;
+        let app = AppKey::read(&s.app_key).inspect_err(|why| s.log.line(&format!("the App ID: {why}"))).ok()?;
         if !beholder_proto::default_version_ok(&s.version) {
             s.log.line(&format!("{} is not a version", crate::app::shown(&s.version)));
             return None;
         }
         if app.text() == app.id() && !crate::http::is_local(&s.identity) {
             s.log.line(
-                "the game gives its id and no app key. That does for infinity-dev; Infinity itself takes the key on the \
+                "the game gives its id and no App ID. That does for infinity-dev; Infinity itself takes the App ID on the \
                  app's page, app_<id>_...",
             );
         }
@@ -1202,9 +1202,9 @@ mod tests {
     #[test]
     fn only_good_settings_open() {
         for (app_key, version, why) in [
-            ("", "1", "is no app key"),
-            ("Test Game", "1", "is no app key"),
-            ("secret_test_abc", "1", "secret key"),
+            ("", "1", "is no App ID"),
+            ("Test Game", "1", "is no App ID"),
+            ("secret_test_abc", "1", "the app's secret"),
             ("test", "", "not a version"),
             ("app_test_01", "1/2", "not a version"),
         ] {

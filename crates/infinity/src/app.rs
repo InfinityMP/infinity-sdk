@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! What the network knows a game and its servers by: the app its developer made on the network's site.
 //!
-//! The game carries an app key, `app_<id>_<more>`. It is no secret: it says which game asks. A server carries a secret key
-//! of its own, `secret_<id>_<the seed of its Ed25519 key>`, which the site shows once and does not keep.
+//! The game carries the App ID, `app_<id>_<more>`. It is no secret: it says which game asks. The developer's own servers carry
+//! the app's secret, `secret_<id>_<the seed of an Ed25519 key>`, which the site shows once and does not keep.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,16 +13,16 @@ pub fn id_ok(id: &str) -> bool {
     (3..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-/// Whether a server's secret key is in it, however much of one. No log shows such a text.
+/// Whether an app's secret is in it, however much of one. No log shows such a text.
 pub fn has_secret(text: &str) -> bool {
     text.to_ascii_lowercase().contains("secret_")
 }
 
-/// A text that is no good, for a log: nothing of a secret key.
+/// A text that is no good, for a log: nothing of a secret.
 pub fn shown(text: &str) -> String {
-    if has_secret(text) { "a server's secret key".into() } else { format!("{text:?}") }
+    if has_secret(text) { "an app's secret".into() } else { format!("{text:?}") }
 }
-/// A game's app key. A network without apps, as `infinity-dev`, takes the id alone too.
+/// A game's App ID. A network without apps, as `infinity-dev`, takes the id alone too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppKey {
     id: String,
@@ -35,8 +35,8 @@ impl AppKey {
         let text = text.trim();
         if has_secret(text) {
             return Err(
-                "that is a server's secret key, and everybody who has the game can read it there. End it on the \
-                        app's page, and give the game its app key"
+                "that is the app's secret, and everybody who has the game can read it there. End it on the \
+                        app's page, and give the game its App ID"
                     .into(),
             );
         }
@@ -50,7 +50,7 @@ impl AppKey {
             // Not all of it: it may be somebody's key to something else.
             None => {
                 let start: String = text.chars().take(12).collect();
-                Err(format!("{start:?} is no app key: app_<id>_..., as the app's page shows it"))
+                Err(format!("{start:?} is no App ID: app_<id>_..., as the app's page shows it"))
             }
         }
     }
@@ -65,14 +65,14 @@ impl AppKey {
     }
 }
 
-/// The game a server's secret key is for, and the key. Err: what is wrong, without the key.
+/// The game that a secret is of, and the key in it. Err: what is wrong, without the key.
 pub fn server_key(text: &str) -> Result<(String, SigningKey), String> {
     let mut parts = text.trim().splitn(3, '_');
     let (kind, id, seed) = (parts.next(), parts.next(), parts.next());
     let seed = seed.and_then(|s| <[u8; 32]>::try_from(URL_SAFE_NO_PAD.decode(s).ok()?).ok());
     match (kind, id.filter(|id| id_ok(id)), seed) {
         (Some("secret"), Some(id), Some(seed)) => Ok((id.into(), SigningKey::from_bytes(&seed))),
-        _ => Err("that is no server's secret key: secret_<id>_..., as the app's page showed it".into()),
+        _ => Err("that is no app's secret: secret_<id>_..., as the app's page showed it".into()),
     }
 }
 
@@ -85,6 +85,7 @@ pub fn refused(code: &str) -> Option<&'static str> {
         "APP_BANNED" => "This game may not use Infinity any more.",
         "APP_TEST_ONLY" => "This game is still being tested. Its developer can send you a test link.",
         "SERVER_NOT_REGISTERED" => "This server isn't one of the game's own, so Infinity signs nobody in there.",
+        "APP_HAS_NO_SECRET" => "This game has no servers at the moment. Its developer has to give them a new secret.",
         _ => return None,
     })
 }
@@ -112,7 +113,7 @@ mod tests {
             "ab",
             "agamewithanamethatistoolong",
         ] {
-            assert!(AppKey::read(bad).unwrap_err().contains("is no app key"), "{bad}");
+            assert!(AppKey::read(bad).unwrap_err().contains("is no App ID"), "{bad}");
         }
         // What stands there may be a key all the same, with a letter too many.
         let said = AppKey::read("app_examplegame_0123456789abcdef-01234567").unwrap_err();
@@ -129,8 +130,8 @@ mod tests {
         assert_eq!((id.as_str(), key.to_bytes().to_vec()), ("examplegame", seed));
         for wrong in [text.clone(), text.to_uppercase(), format!("app_{text}"), format!("\"{text}\"")] {
             let said = AppKey::read(&wrong).unwrap_err();
-            assert!(said.contains("secret key") && !said.contains(&wrong[24..30]), "{said}");
-            assert_eq!(shown(&wrong), "a server's secret key");
+            assert!(said.contains("the app's secret") && !said.contains(&wrong[24..30]), "{said}");
+            assert_eq!(shown(&wrong), "an app's secret");
         }
         for bad in [
             "",
@@ -142,7 +143,7 @@ mod tests {
         ] {
             let said = server_key(bad).unwrap_err();
             assert!(
-                said.contains("no server's secret key") && (bad.is_empty() || !said.contains(bad) || bad == "secret_"),
+                said.contains("no app's secret") && (bad.is_empty() || !said.contains(bad) || bad == "secret_"),
                 "{bad}"
             );
         }
@@ -158,6 +159,7 @@ mod tests {
             "APP_BANNED",
             "APP_TEST_ONLY",
             "SERVER_NOT_REGISTERED",
+            "APP_HAS_NO_SECRET",
         ] {
             assert!(refused(code).is_some_and(|w| w.ends_with('.') && !w.contains('_')), "{code}");
         }

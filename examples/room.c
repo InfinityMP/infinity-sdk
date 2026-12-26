@@ -15,7 +15,7 @@
 #endif
 
 int main(int argc, char **argv) {
-    /* The id is enough for infinity-dev. On a real network a game has its app key here: "app_examplegame_..." */
+    /* The id is enough for infinity-dev. On a real network a game has its App ID here: "app_examplegame_..." */
     InfinityConfig config = {.size = sizeof config, .app_key = "examplegame", .version = "1.0.0", .data_folder = "."};
     Infinity *inf;
     int started = 0;

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A network with apps: a game signs its players in through the site, which this test plays, and hears why when it may not;
-//! a server with its secret key takes them in.
+//! servers with its secret take them in, and the directory lists them as official.
 
+use beholder_core::http::AppState;
 use identity::apps::Apps;
 use identity::discord::DiscordLinks;
 use identity::http::{Accounts, NoSeats};
@@ -43,6 +44,7 @@ impl DiscordApi for Discord {
 
 struct Net {
     at: String,
+    beholder: String,
     _run: tokio::runtime::Runtime,
 }
 
@@ -66,9 +68,18 @@ impl Net {
             .with_oauth(Some(Arc::new(oauth)))
             .with_apps(Some(Arc::new(apps)));
         let issuer = Issuer::new(at.clone(), "dev", ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 600);
-        let app = router(Provider::new(accounts, issuer, "test")).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let app = router(Provider::new(accounts, issuer, "test"))
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
         run.spawn(async move { axum::serve(listener, app).await });
-        Net { at, _run: run }
+        // The directory has no game of its own: all it knows is the list of apps.
+        let state = AppState::new(Vec::new(), false, beholder_core::http::system_clock());
+        let (every, file) = (Duration::from_millis(100), folder("beholder").join("apps.json"));
+        beholder::apps::follow(beholder::apps::Source { identity: at.clone(), file, every }, state.clone());
+        let listener = run.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let beholder = format!("http://{}", listener.local_addr().unwrap());
+        let app = beholder_core::http::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        run.spawn(async move { axum::serve(listener, app).await });
+        Net { at, beholder, _run: run }
     }
 
     /// What the site asks for this Discord account.
@@ -85,7 +96,9 @@ impl Net {
         };
         let url = format!("{}/identity/v1/site/{path}{query}", self.at);
         let auth = format!("Bearer {SITE_TOKEN}");
-        let r = Http::default().send(method, &url, &[("Authorization", &auth)], body.as_deref().map(str::as_bytes), QUICK).unwrap();
+        let r = Http::default()
+            .send(method, &url, &[("Authorization", &auth)], body.as_deref().map(str::as_bytes), QUICK)
+            .unwrap();
         assert!(r.ok(), "{path}: {} {}", r.status, r.body);
         r.body
     }
@@ -94,13 +107,22 @@ impl Net {
         self.site(who, Method::Post, "apps/testgame/act", json!({"as": role, "what": what, "reason": "a test"}));
     }
 
-    /// The app: its app key, and a server's secret key.
+    /// The servers in the list: where each is, and whether it is official.
+    fn listed(&self) -> Vec<(String, bool)> {
+        let r = Http::default()
+            .send(Method::Get, &format!("{}/v2/testgame/listings", self.beholder), &[], None, QUICK)
+            .unwrap();
+        let mut all: Vec<_> = r.body["items"].as_array().into_iter().flatten().collect();
+        all.sort_by_key(|i| i["endpoint"].to_string());
+        all.iter().map(|i| (i["endpoint"].as_str().unwrap().to_string(), i["official"] == true)).collect()
+    }
+
+    /// The app: its App ID and its secret.
     fn app(&self) -> (String, String) {
-        let fields = json!({"name": "Test Game", "contact": "dev@example.net", "description": "A game.", "rooms": true, "servers": "listed",
+        let fields = json!({"name": "Test Game", "contact": "dev@example.net", "description": "A game.", "servers": "listed",
             "gameSource": "https://git.example.net/game", "serverSource": "https://git.example.net/server"});
         let made = self.site(DEV, Method::Post, "apps", json!({"id": "testgame", "fields": fields}));
-        let server = self.site(DEV, Method::Post, "apps/testgame/servers", json!({"name": "Europe", "address": AT}));
-        (made["appKey"].as_str().unwrap().into(), server["secretKey"].as_str().unwrap().into())
+        (made["appKey"].as_str().unwrap().into(), made["secretKey"].as_str().unwrap().into())
     }
 }
 
@@ -144,7 +166,12 @@ impl Game {
     fn until(&self, what: &str, done: impl Fn(&Infinity) -> bool) {
         let start = Instant::now();
         while !done(&self.inf) {
-            assert!(start.elapsed() < Duration::from_secs(15), "waited too long: {what}: {:?} {:#?}", self.inf.me(), self.log.lock().unwrap());
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "waited too long: {what}: {:?} {:#?}",
+                self.inf.me(),
+                self.log.lock().unwrap()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -161,7 +188,10 @@ impl Game {
 
     fn sign_in(&self, net: &Net, who: &str) {
         let code = self.page(net);
-        assert_eq!(net.site(who, Method::Get, &format!("authorize?code={code}"), json!({}))["app"]["name"], "Test Game");
+        assert_eq!(
+            net.site(who, Method::Get, &format!("authorize?code={code}"), json!({}))["app"]["name"],
+            "Test Game"
+        );
         net.site(who, Method::Post, "authorize", json!({"code": code, "allow": true}));
         self.until("signed in", |i| i.me().sign == Sign::In && i.me().online);
     }
@@ -181,43 +211,83 @@ fn a_game_and_its_server_on_a_network_with_apps() {
     let seen = net.site(DEV, Method::Get, "connected", json!({}));
     assert_eq!((seen["apps"].as_array().unwrap().len(), &seen["apps"][0]["app"]), (1, &json!("testgame")));
 
-    // Its server, with the key from the page, takes the player in.
+    // Its servers, all with the app's secret, are official, wherever they say they are. Nobody entered that anywhere.
     let (log, said) = logger();
-    let config = Config {
-        secret_key,
-        version: "1.0.0".into(),
-        address: AT.into(),
-        key_file: folder("server").join("server.key"),
-        identity: net.at.clone(),
-        beholder: "http://127.0.0.1:9".into(),
-        log,
-        ..Config::default()
+    let open = |secret_key: &str, name: &str, at: &str| {
+        let config = Config {
+            secret_key: secret_key.into(),
+            game: "testgame".into(),
+            version: "1.0.0".into(),
+            address: at.into(),
+            key_file: folder(name).join("server.key"),
+            identity: net.at.clone(),
+            beholder: net.beholder.clone(),
+            log: log.clone(),
+            ..Config::default()
+        };
+        let server = Server::open(config).unwrap();
+        server.announce(Info { name: name.into(), max: 8, ..Info::default() });
+        server
     };
-    let server = Server::open(config).unwrap();
-    server.announce(Info { name: "Europe".into(), max: 8, ..Info::default() });
+    const SECOND: &str = "https://two.example.net:7000";
+    let listed = |want: &[(&str, bool)]| {
+        let want: Vec<_> = want.iter().map(|(at, official)| (at.to_string(), *official)).collect();
+        dev.until("the list", |_| net.listed() == want);
+    };
+    let server = open(&secret_key, "Europe", AT);
+    let second = open(&secret_key, "Asia", SECOND);
+    listed(&[(AT, true), (SECOND, true)]);
+    drop(second);
+    listed(&[(AT, true)]);
+    // A player's own is in the list once the app takes those, and no official one.
+    let anyones = open("", "Mine", SECOND);
+    dev.until("why it is not", |_| {
+        said.lock().unwrap().iter().any(|l| l.contains("does not have the secret of the app testgame"))
+    });
+    drop(anyones);
+    net.site(DEV, Method::Post, "apps/testgame", json!({"fields": {"servers": "anyone"}}));
+    std::thread::sleep(Duration::from_millis(400));
+    let anyones = open("", "Mine", SECOND);
+    listed(&[(AT, true), (SECOND, false)]);
+    drop(anyones);
+    net.site(DEV, Method::Post, "apps/testgame", json!({"fields": {"servers": "listed"}}));
     dev.until("a pass", |i| matches!(i.server_pass(AT), Got::Pass(_)));
     let Got::Pass(pass) = dev.inf.server_pass(AT) else { unreachable!() };
     dev.until("the server's keys", |_| server.check(&pass) != Err(code::WAIT));
     assert_eq!(server.check(&pass).unwrap().name, "Dev");
-    // Not at a server that is none of the game's.
-    dev.until("a no", |i| matches!(i.server_pass("https://other.example.net:7000"), Got::Failed(..)));
-    let Got::Failed(error, why) = dev.inf.server_pass("https://other.example.net:7000") else { unreachable!() };
+    // Not at what is no server of a game's, such as the network itself.
+    dev.until("a no", |i| matches!(i.server_pass(&net.at), Got::Failed(..)));
+    let Got::Failed(error, why) = dev.inf.server_pass(&net.at) else { unreachable!() };
     assert_eq!(error, code::REFUSED);
     assert!(why.contains("isn't one of the game's own"), "{why}");
-    assert!(dev.log.lock().unwrap().iter().any(|l| l.contains("https://other.example.net:7000: SERVER_NOT_REGISTERED")));
+    assert!(dev.log.lock().unwrap().iter().any(|l| l.contains("SERVER_NOT_REGISTERED")));
     std::thread::sleep(Duration::from_millis(300));
     assert!(!said.lock().unwrap().iter().any(|l| l.contains("nobody gets a pass")), "{:?}", said.lock().unwrap());
+
+    // The secret got out: there is a new one, and what has the old one is nobody's.
+    let next =
+        net.site(DEV, Method::Post, "apps/testgame/secrets", json!({}))["secretKey"].as_str().unwrap().to_string();
+    std::thread::sleep(Duration::from_millis(400));
+    let second = open(&next, "Asia", SECOND);
+    listed(&[(AT, true), (SECOND, true)]);
+    let old = net.site(DEV, Method::Get, "apps/testgame", json!({}))["serverKeys"][0]["id"].clone();
+    net.site(DEV, Method::Post, "apps/testgame/secrets/end", json!({"id": old}));
+    listed(&[(SECOND, true)]);
+    drop((server, second));
 
     // Somebody who is no tester: the site says no, and the game says why.
     let ann = Game::open(&net, &app_key, &folder("ann"));
     let code = ann.page(&net);
     let url = format!("{}/identity/v1/site/authorize", net.at);
-    let body = json!({"code": code, "allow": true, "discordId": PLAYER, "accessToken": format!("access-{PLAYER}")}).to_string();
+    let body = json!({"code": code, "allow": true, "discordId": PLAYER, "accessToken": format!("access-{PLAYER}")})
+        .to_string();
     let auth = format!("Bearer {SITE_TOKEN}");
-    let r = Http::default().send(Method::Post, &url, &[("Authorization", &auth)], Some(body.as_bytes()), QUICK).unwrap();
+    let r =
+        Http::default().send(Method::Post, &url, &[("Authorization", &auth)], Some(body.as_bytes()), QUICK).unwrap();
     assert_eq!(r.code(), "APP_TEST_ONLY");
     ann.until("told why", |i| i.me().sign == Sign::Out && !i.me().message.is_empty());
-    let test = net.site(DEV, Method::Post, "apps/testgame/test-link", json!({}))["testCode"].as_str().unwrap().to_string();
+    let test =
+        net.site(DEV, Method::Post, "apps/testgame/test-link", json!({}))["testCode"].as_str().unwrap().to_string();
     net.site(PLAYER, Method::Post, &format!("test/{test}"), json!({}));
     ann.sign_in(&net, PLAYER);
 
@@ -228,7 +298,7 @@ fn a_game_and_its_server_on_a_network_with_apps() {
     dev.until("signed out", |i| i.me().sign == Sign::Out);
     dev.until("its key ended", |_| mine() == 0);
 
-    // A new app key, and the first one ends: a copy with that one plays no more, and says to update.
+    // A new App ID, and the first one ends: a copy with that one plays no more, and says to update.
     let new = net.site(DEV, Method::Post, "apps/testgame/keys", json!({}))["appKey"].as_str().unwrap().to_string();
     net.site(DEV, Method::Post, "apps/testgame/keys/end", json!({"key": app_key}));
     let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("apps").join("ann");

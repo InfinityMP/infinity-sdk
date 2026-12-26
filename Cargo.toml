@@ -15,8 +15,8 @@ infinity = { path = "crates/infinity", default-features = false }
 infinity-netplay = { path = "crates/infinity-netplay", default-features = false }
 infinity-scores = { path = "crates/infinity-scores" }
 # Beholder's client and wire format (MIT). Pinned: its engine is used directly.
-beholder-client = { git = "https://github.com/InfinityMP/beholder", rev = "4345d56dc70aebc41f21d612715711528b8c464b", default-features = false }
-beholder-proto = { git = "https://github.com/InfinityMP/beholder", rev = "4345d56dc70aebc41f21d612715711528b8c464b" }
+beholder-client = { git = "https://github.com/InfinityMP/beholder", rev = "0fa123e4dd9ea26fb27485c6c74cd1238e6fd115", default-features = false }
+beholder-proto = { git = "https://github.com/InfinityMP/beholder", rev = "0fa123e4dd9ea26fb27485c6c74cd1238e6fd115" }
 base64 = "0.22"
 ed25519-dalek = "2"
 serde_json = "1"

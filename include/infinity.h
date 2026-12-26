@@ -61,9 +61,9 @@ enum {                              /* InfinityConfig.flags */
 typedef struct InfinityConfig {
     uint32_t size;
     uint32_t flags;                 /* 0, or INFINITY_OWN_ACCOUNTS */
-    const char *app_key;            /* the game's, from its app's page on the network's site: "app_examplegame_...". It is no
+    const char *app_key;            /* the App ID, from the app's page on the network's site: "app_examplegame_...". It is no
                                        secret. With infinity-dev, the game's id alone will do: "examplegame", 3 to 24 of
-                                       a-z and 0-9. Never a server's secret key: whoever has the game could read it */
+                                       a-z and 0-9. Never the app's secret: whoever has the game could read it */
     const char *version;            /* players meet only with the same one: "1.4.0" */
     const char *data_folder;        /* a folder this game may write to: it keeps a small key there */
     const char *identity;           /* NULL: Infinity. Another network's Identity service, or infinity-dev's */

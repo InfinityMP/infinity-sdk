@@ -73,7 +73,7 @@ fn words(r: &Reply) -> String {
 }
 
 impl SignIn {
-    /// Starts one for the game with this app key. Err: why not, for the player.
+    /// Starts one for the game with this App ID. Err: why not, for the player.
     pub fn begin(http: &Http, identity: &str, app_key: &str) -> Result<SignIn, String> {
         let base = base(identity);
         let body = json!({"device": device(), "appKey": app_key}).to_string();

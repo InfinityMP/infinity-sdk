@@ -85,7 +85,7 @@ fn the_key_is_made_once_and_never_shared_or_lost() {
     let path = f.0.join("server.key");
     let (key, lock) = own_key(&path, None).unwrap();
     let copy = std::fs::read(&path).expect("a copy can be made while the server runs");
-    assert!(own_key(&path, None).unwrap_err().contains("another server is running with this key"));
+    assert!(own_key(&path, None).unwrap_err().contains("another server is running with this file"));
     drop(lock);
     assert_eq!(own_key(&path, None).unwrap().0.to_bytes(), key.to_bytes());
     std::fs::write(&path, "not a key").unwrap();
@@ -111,13 +111,18 @@ fn a_secret_key_is_the_server_s_key() {
     assert_eq!((s.shared.key.to_bytes(), s.shared.config.game.as_str()), (seed, GAME));
     assert!(s.shared.config.secret_key.is_empty());
     assert!(Server::open(config(GAME)).err().unwrap().contains("another server is running"), "from the same place");
+    let elsewhere = Folder::new("secret-too");
+    drop(
+        Server::open(Config { secret_key: secret_key.clone(), ..elsewhere.config("http://127.0.0.1:9") })
+            .expect("as many as there are"),
+    );
     drop(s);
     assert_eq!(std::fs::read(f.0.join("server.key")).unwrap(), b"", "it is not written down");
     assert!(!said.lock().unwrap().join("\n").contains(&secret_key[18..]));
     let no = Server::open(config("othergame")).err().unwrap();
     assert!(no.contains("of the game examplegame, and not of \"othergame\""), "{no}");
     let no = Server::open(Config { secret_key: secret_key[..50].into(), ..config(GAME) }).err().unwrap();
-    assert!(no.contains("no server's secret key") && !no.contains(&secret_key[18..50]), "{no}");
+    assert!(no.contains("no app's secret") && !no.contains(&secret_key[18..50]), "{no}");
     // Nor when it stands in another's place.
     for change in [
         (|c, k| c.game = k) as fn(&mut Config, String),
@@ -128,7 +133,7 @@ fn a_secret_key_is_the_server_s_key() {
         let mut c = f.config("http://127.0.0.1:9");
         change(&mut c, secret_key.clone());
         let no = Server::open(c).err().unwrap();
-        assert!(no.contains("secret key") && !no.contains(&secret_key[18..50]), "{no}");
+        assert!(no.contains("secret") && !no.contains(&secret_key[18..50]), "{no}");
     }
 }
 
@@ -138,12 +143,18 @@ fn a_server_the_network_does_not_know_is_told() {
     let key = SigningKey::from_bytes(&[9; 32]);
     let id = URL.encode(key.verifying_key().to_bytes());
     let app = |state: &str, servers: &str, keys: Value| json!({"apps": [{"id": "other"}, {"id": GAME, "state": state, "servers": servers, "serverKeys": keys}]});
-    let why = |apps: &Value| unknown_there(apps, GAME, AT, &key).unwrap_or_default();
-    let ours = json!([{"publicKey": "AAAA"}, {"publicKey": id, "address": AT}]);
+    let told = |apps: &Value, secret: bool| unknown_there(apps, GAME, AT, &key, secret).unwrap_or_default();
+    let why = |apps: &Value| told(apps, false);
+    let ours = json!([{"publicKey": "AAAA"}, {"publicKey": id, "shared": true}]);
     for good in [
         app("public", "listed", ours.clone()),
         app("test", "listed", json!([{"publicKey": id}])),
         app("public", "listed", json!([{"publicKey": id, "address": AT.to_uppercase()}])),
+        app(
+            "public",
+            "listed",
+            json!([{"publicKey": id, "address": "https://old.example.net"}, {"publicKey": "AAAA", "shared": true}]),
+        ),
         app("public", "anyone", json!([])),
         Value::Null,
     ] {
@@ -154,10 +165,20 @@ fn a_server_the_network_does_not_know_is_told() {
         assert!(why(&app(state, "listed", ours.clone())).contains(state));
     }
     assert!(why(&app("public", "none", json!([]))).contains("has no servers"));
-    let no = why(&app("public", "listed", json!([{"publicKey": "AAAA"}])));
-    assert!(no.contains("not registered") && no.contains(AT) && no.contains(&id), "{no}");
+    let others = json!([{"publicKey": "AAAA", "shared": true}]);
+    let no = why(&app("public", "listed", others.clone()));
+    assert!(no.contains("does not have the secret of the app examplegame") && no.contains("not in the list"), "{no}");
     let no = why(&app("public", "listed", json!([{"publicKey": id, "address": "https://old.example.net"}])));
-    assert!(no.contains("registered as https://old.example.net"), "{no}");
+    assert!(no.contains("known as https://old.example.net"), "{no}");
+    // A secret that was ended does no more than none. Whoever runs the server believes that it is official.
+    for (servers, what) in [("listed", "not in the list"), ("anyone", "listed as anybody's server")] {
+        assert_eq!(told(&app("public", servers, ours.clone()), true), "");
+        let no = told(&app("public", servers, others.clone()), true);
+        assert!(no.contains("not the app examplegame's any more") && no.contains(what), "{no}");
+        assert!(!no.contains("nobody gets a pass"), "the app has another secret: {no}");
+    }
+    let no = told(&app("public", "listed", json!([])), true);
+    assert!(no.contains("not in the list") && no.contains("nobody gets a pass"), "{no}");
 }
 
 #[test]
@@ -496,6 +517,15 @@ fn the_server_is_listed_while_it_is_open() {
     let bye = told("withdraw");
     assert_eq!(bye.len(), 1);
     signed(&bye[0], "withdraw", &a.public_key);
+    assert!(ask(&bye[0])["endpoint"].is_null(), "its key says which it is");
+    // The secret is on others too: this one says which it is.
+    let secret_key = format!("secret_{GAME}_{}", URL.encode([9; 32]));
+    let s = server(Config { secret_key, ..f.config(&url) });
+    assert_eq!(s.announce(info("Example server", "eu-west", 3)), code::OK);
+    let n = told("announce").len();
+    until("the listing of that one", || told("announce").len() > n);
+    drop(s);
+    assert_eq!(ask(told("withdraw").last().unwrap())["endpoint"], AT);
 }
 
 #[test]

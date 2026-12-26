@@ -135,7 +135,7 @@ fn session_ports() -> Result<((u16, u16), std::net::UdpSocket), String> {
 }
 
 impl Network {
-    /// Starts it for the game with this id. It has no apps: the game may come with its id, or with any app key of that id.
+    /// Starts it for the game with this id. It has no apps: the game may come with its id, or with any App ID of that id.
     /// The players' account files go into `folder`, one folder for each.
     pub async fn start(
         game: &str,

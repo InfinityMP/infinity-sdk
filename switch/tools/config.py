@@ -110,7 +110,7 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
         raise Wrong(f"the version is {number!r}. It looks like 1.2.0 or 1.2.0-rc.1, without a zero in front of a number, and has up to 47 characters")
     address = r"https://[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?"
     p = Patch(folder, need("name", NAME, "what players see: letters, digits and plain signs, without quotes, backslashes and braces"), number,
-              need("app", r"[a-z0-9]{3,24}", "your app's id on Infinity, 3 to 24 of a-z and 0-9"),
+              need("app", r"[a-z0-9]{3,24}", "your app's short name on Infinity, 3 to 24 of a-z and 0-9"),
               need("game_id", r"(?!0{16})[0-9A-Fa-f]{16}", "the game's title ID, 16 digits that aren't all 0").upper(),
               need("files", r"[A-Za-z0-9_@-]{1,15}:/", "what the game calls its own files, such as content:/"),
               need("server", address, "your server's address as it is announced: https://<name>[:<port>]"), game.read_facts(folder / "facts.toml"))

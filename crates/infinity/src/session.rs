@@ -90,7 +90,7 @@ pub struct Signed {
     pub number: u64,
     /// The service makes passes out to one game when asked to. One from before that takes no question that names a game.
     for_a_game: bool,
-    /// It knows games as apps, and is told the app key of the copy that asks.
+    /// It knows games as apps, and is told the App ID of the copy that asks.
     apps: bool,
 }
 
@@ -152,7 +152,7 @@ impl Session {
         Session { log, http, base: base.into(), app, read, file: None, inner: Mutex::default() }
     }
 
-    /// The game's app key.
+    /// The game's App ID.
     pub fn app_key(&self) -> &str {
         self.app.text()
     }

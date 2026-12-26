@@ -3,26 +3,31 @@
 What [`infinity_server.h`](../include/infinity_server.h) does, for a server in any language. You need HTTPS, JSON and
 Ed25519. `IDENTITY` and `BEHOLDER` are the network's addresses.
 
-## 0. Your server's key
+## 0. Your app's secret
 
-On a network with apps, as Infinity, your server is registered on your app's page: with the exact public address players
-connect to, and a key. The page gives you that key once, as `secret_<game>_<43 characters>`. The 43 characters are the seed
-(the private half) of an Ed25519 key, in base64url without padding, and may have `_` and `-` in them. Or make a key yourself,
-and register its public half.
+On a network with apps, as Infinity, you get a secret with your app: `secret_<game>_<43 characters>`. The 43 characters are the
+seed (the private half) of an Ed25519 key, in base64url without padding, and may have `_` and `-` in them. Put it on all of your
+servers. A server that signs with it is an official one, wherever it runs: you enter no servers and no addresses anywhere. The
+secret itself is never sent, so nobody can take it from what your server says. If it gets out, make a new one on the app's page,
+give it to your servers, and end the old one.
 
-Players get no pass for an address that isn't registered: their game says so, with the code `SERVER_NOT_REGISTERED`. To
-notice it yourself, look for your game in `GET IDENTITY/identity/v1/apps`. A 404 there means a network without apps, which
-takes every server.
+A server that a player runs has no secret. It makes an Ed25519 key of its own on its first start and keeps it.
+
+What the network knows of your app is in `GET IDENTITY/identity/v1/apps`. A 404 there means a network without apps, which takes
+every server.
 
 ```json
 {"apps":[{"id":"starblazer","kind":"game","state":"public","servers":"listed",
-          "serverKeys":[{"publicKey":"<base64url>","name":"Europe","address":"https://play.example.net:8000"}]}]}
+          "serverKeys":[{"publicKey":"<base64url>","shared":true}]}]}
 ```
 
 - `state` is `test`, `public`, `paused` or `banned`. Nobody gets a pass for a game that is paused or banned, and in test only
   its developer and its testers do.
-- `servers` is `listed` (those in `serverKeys`), `anyone` or `none`.
-
+- `servers` is `listed` (only official ones are in the list), `anyone` or `none`. With `none` players get no pass for a server:
+  their game says so, with the code `SERVER_NOT_REGISTERED`.
+- `serverKeys` has the public halves of the app's secrets. One without `shared` is the key of a single server that was there before
+  the apps. If yours isn't among them, your server isn't official. A `listed` game without any of them has no servers: players get
+  no pass until its developer makes a new secret, with the code `APP_HAS_NO_SECRET`.
 ## 1. Check a player's pass
 
 The game sends your server a pass, made out to your server's address. It looks like `nplnid1.<payload>.<signature>`,
@@ -47,8 +52,9 @@ Let the player in only when all of this holds:
 
 Then `uid` is the player. Keep saves, scores and bans under it. `name` is what to show, and it can change.
 
-Never skip the `aud` check. Without it, any other server a player visits could use their pass on yours. The `game` check
-keeps a key that was given to one game from opening another.
+Never skip one of these. Without the `aud` check, any other server a player visits could use their pass on yours. Without the
+`game` check, somebody else's game could bring its players' passes to your server: Infinity doesn't know where your servers are, so
+it can't stop that for you.
 
 ## 2. Notice when a player may no longer play
 
@@ -62,7 +68,7 @@ passes from before that moment. When the call fails, nobody leaves. Passes that 
 
 ## 3. Appear in the server list
 
-Your server's key is its identity in the list. Every 30 seconds while you're open:
+Your server signs with the app's secret, or with its own key. Every 30 seconds while you're open:
 
 `POST BEHOLDER/v2/<game>/announce`
 
@@ -81,8 +87,12 @@ is the exact body you send:
 beholder-v2\nannounce\n<game>\n\n<body>
 ```
 
-When you close, `POST BEHOLDER/v2/<game>/withdraw` `{"publicKey","issuedAt"}`, signed the same way with `withdraw`. A
-server that just stops leaves the list after 90 seconds.
+The list has `"official":true` on the servers that sign with the secret. Each of them has a place of its own there, by its
+`endpoint`.
+
+When you close, `POST BEHOLDER/v2/<game>/withdraw` `{"publicKey","issuedAt","endpoint"}`, signed the same way with `withdraw`.
+`endpoint` says which of the servers with the secret it is; one with its own key leaves it out. A server that just stops leaves
+the list after 90 seconds.
 
 ## 4. Leaderboards and careers
 
@@ -91,7 +101,7 @@ show them.
 
 If you would rather have them kept by [`infinity-scores`](../crates/infinity-scores/README.md), which you run beside your
 server, report each match to it. `RECORDS` is its address, and a board that takes your server's word names your server's id
-in its `servers`: its public key in base64url without padding, as the server list shows it.
+in its `servers`: its public key in base64url without padding, the same one for all servers with the app's secret.
 
 `POST RECORDS/v1/boards/<board>/server-results`
 
