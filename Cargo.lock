@@ -1004,6 +1004,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinity-apps"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "infinity-dev"
 version = "0.1.0"
 dependencies = [

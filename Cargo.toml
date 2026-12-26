@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/infinity", "crates/infinity-netplay", "crates/infinity-scores", "crates/infinity-dev"]
+members = ["crates/infinity", "crates/infinity-netplay", "crates/infinity-scores", "crates/infinity-dev", "crates/infinity-apps"]
 default-members = ["crates/infinity", "crates/infinity-netplay"]
 
 [workspace.package]

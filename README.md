@@ -54,6 +54,9 @@ and a picture for players. You get two things with it, an App ID and a secret:
 A new app is in test: you and the players you send a link to can use it. It opens to everybody once Infinity has looked at
 it. When a player, a game or a server is turned away, the SDK says why, in words you can show.
 
+All of this can be done from a script, your build or an AI agent too, with an API key and the command `infinity-apps`:
+[apps-api.md](docs/apps-api.md).
+
 > The site's pages for this aren't open yet. Until then, develop with `infinity-dev`, which needs no app.
 
 ## Optional parts

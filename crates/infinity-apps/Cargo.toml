@@ -1,0 +1,13 @@
+# The command that looks after a developer's apps on the network, by the site's API (docs/apps-api.md). No part of any game.
+[package]
+name = "infinity-apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Look after your apps on Infinity from a terminal, a script or an AI agent."
+
+[dependencies]
+serde_json.workspace = true
+ureq = { version = "2", default-features = false, features = ["tls"] }
