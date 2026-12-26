@@ -177,6 +177,22 @@ fn a_server_gets_a_pass_it_can_check() {
     assert!(ring.check(&pass, "https://other.example.net", GAME, unix).is_err());
 }
 
+/// The account says "signed in" as soon as the game runs, so the game asks for its pass then, and waits for the event.
+#[test]
+fn a_game_may_ask_for_a_pass_as_it_starts() {
+    let ann = Player::new(8);
+    let server = "https://play.example.net:8000";
+    let s = Settings { ..network().settings(GAME, &ann.name, &folder("as it starts")) };
+    let inf = Infinity::open(s).unwrap();
+    assert_eq!((inf.me().sign, inf.server_pass(server)), (Sign::In, Got::Wait));
+    let start = Instant::now();
+    while !matches!(inf.poll(), Some(Told::Room(Event::Pass { error: code::OK, .. }))) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the pass comes, with an event");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(inf.server_pass(server), Got::Pass(_)));
+}
+
 #[test]
 fn nobody_signed_in_is_no_error() {
     let s = Settings { accounts: Some(folder("nobody")), ..network().settings(GAME, "x", &folder("nobody")) };

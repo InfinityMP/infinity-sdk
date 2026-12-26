@@ -171,6 +171,11 @@ fn a_server_the_network_does_not_know_is_told() {
         assert!(why(&app(state, "listed", ours.clone())).contains(state));
     }
     assert!(why(&app("public", "none", json!([]))).contains("has no servers"));
+    let records = |at: &str| json!({"apps": [{"id": GAME, "state": "public", "servers": "none", "serverKeys": [], "records": at}]});
+    assert_eq!(why(&records(&AT.to_uppercase())), "", "its players get passes for the leaderboards");
+    assert!(why(&records("")).contains("has no servers"));
+    let no = why(&records("https://old.example.net"));
+    assert!(no.contains("is https://old.example.net") && no.contains(AT), "{no}");
     let others = json!([{"publicKey": "AAAA", "shared": true}]);
     let no = why(&app("public", "listed", others.clone()));
     assert!(no.contains("does not have the secret of the app examplegame") && no.contains("not in the list"), "{no}");

@@ -302,6 +302,8 @@ pub struct Rooms {
     passes: Passes,
     /// Servers whose pass the game waits for.
     awaited: HashSet<String>,
+    /// Somebody is signed in on this computer, and the service hasn't said yet who.
+    expected: bool,
     /// How far this computer's calendar is behind the Identity service's.
     behind: i64,
     early_hellos: u32,
@@ -473,6 +475,7 @@ impl Rooms {
             keys_failed: false,
             passes: Passes::default(),
             awaited: HashSet::new(),
+            expected: false,
             behind: 0,
             early_hellos: 0,
         }
@@ -516,8 +519,15 @@ impl Rooms {
         self.after_engine(now);
     }
 
+    /// Somebody is signed in on this computer: who, the service says soon ([`Self::signed_in`]).
+    pub fn expects_somebody(&mut self) {
+        self.expected = true;
+    }
+
     /// Who the player is; None: nobody is signed in.
     pub fn signed_in(&mut self, who: Option<Player>, now: Now) {
+        let first = self.me.is_none();
+        self.expected = false;
         let same = |a: &Player, b: &Player| a.id == b.id;
         if self.me.as_ref().zip(who.as_ref()).is_none_or(|(a, b)| !same(a, b)) {
             self.passes.clear();
@@ -527,6 +537,17 @@ impl Rooms {
             }
         }
         self.me = who;
+        if self.me.is_none() {
+            // They were told to wait for an event.
+            for server in self.awaited.drain() {
+                let text = "Sign in to Infinity first.".into();
+                self.events.push_back(Event::Pass { server, error: code::SIGNED_OUT, text });
+            }
+        } else if first {
+            for server in &self.awaited {
+                self.passes.get(server, now.at);
+            }
+        }
     }
 
     /// The places whose passes are to be fetched now.
@@ -884,7 +905,7 @@ impl Rooms {
     }
 
     pub fn server_pass(&mut self, address: &str, now: Now) -> Got {
-        if self.me.is_none() {
+        if self.me.is_none() && !self.expected {
             return Got::Failed(code::SIGNED_OUT, "Sign in to Infinity first.".into());
         }
         let got = self.passes.get(address, now.at);

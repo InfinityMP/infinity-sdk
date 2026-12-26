@@ -674,6 +674,35 @@ fn a_server_s_pass_comes_with_an_event() {
     assert_eq!(ring(&w.key).check(&p, server, GAME, UNIX).unwrap().name, "Ann");
 }
 
+/// A game asks as it starts: somebody is signed in on this computer, and the service has not said yet who that is.
+#[test]
+fn a_pass_asked_for_at_the_start_comes_too() {
+    let mut w = World::new(&["Ann"]);
+    let server = "https://play.example.net:8000";
+    let now = w.now(0);
+    let r = &mut w.players[0].rooms;
+    let ann = Player { name: "Ann".into(), id: "uid-Ann".into(), since: UNIX, until: UNIX + 600 };
+    r.signed_in(None, now);
+    assert!(matches!(r.server_pass(server, now), Got::Failed(code::SIGNED_OUT, _)));
+    assert_eq!(r.next_event(), None, "nobody is signed in: no event comes");
+    r.expects_somebody();
+    assert_eq!(r.server_pass(server, now), Got::Wait);
+    r.signed_in(Some(ann), now);
+    assert_eq!(r.passes_due(now), [server], "what was asked for before is not forgotten");
+    w.run(20);
+    assert_eq!(w.take_events(0), [Event::Pass { server: server.into(), error: 0, text: String::new() }]);
+    // Or nobody is, after all: whoever was told to wait hears that.
+    let now = w.now(0);
+    let r = &mut w.players[0].rooms;
+    r.signed_in(None, now);
+    r.expects_somebody();
+    assert_eq!(r.server_pass(server, now), Got::Wait);
+    r.signed_in(None, now);
+    r.signed_in(None, now);
+    assert!(matches!(r.next_event(), Some(Event::Pass { error: code::SIGNED_OUT, .. })));
+    assert_eq!(r.next_event(), None, "once");
+}
+
 #[test]
 fn why_there_is_no_pass_is_told_once() {
     let mut w = World::new(&["Ann"]);

@@ -239,6 +239,11 @@ fn unknown_there(apps: &Value, game: &str, address: &str, key: &SigningKey, secr
     let known = keys.iter().find(ours);
     match (app["state"].as_str()?, app["servers"].as_str()?) {
         (state @ ("paused" | "banned"), _) => Some(format!("the app {game} is {state}, so nobody gets a pass")),
+        // A server for leaderboards alone.
+        (_, "none") if app["records"].as_str().is_some_and(|r| !r.is_empty()) => app["records"]
+            .as_str()
+            .filter(|a| !a.eq_ignore_ascii_case(address))
+            .map(|a| format!("the records server of the app {game} is {a}, and this one runs as {address}: nobody gets a pass for it")),
         (_, "none") => Some(format!(
             "the app {game} has no servers, so nobody gets a pass: its developer changes that on the app's page"
         )),
