@@ -18,9 +18,45 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
-/// Where cargo puts the libraries it builds for a test: beside it.
+/// Where cargo puts the libraries it builds for a test.
 fn libraries() -> PathBuf {
-    std::env::current_exe().unwrap().parent().unwrap().into()
+    let library = if cfg!(windows) { "infinity.dll" } else { "libinfinity.so" };
+    libraries_of(&std::env::current_exe().unwrap(), library)
+}
+
+/// Beside the test; since cargo 1.101 each package has a folder of its own, `build/<package>/<hash>/out`, with one hash for each
+/// set of features. The one that was built last is this test's.
+fn libraries_of(test: &Path, library: &str) -> PathBuf {
+    let beside = test.parent().unwrap();
+    if beside.join(library).exists() {
+        return beside.into();
+    }
+    let all = test.ancestors().find(|a| a.ends_with("build")).and_then(|b| b.join("infinity").read_dir().ok());
+    let built = all.into_iter().flatten().filter_map(|f| {
+        let out = f.ok()?.path().join("out");
+        Some((out.join(library).metadata().ok()?.modified().ok()?, out))
+    });
+    built.max().unwrap_or_else(|| panic!("no {library} for {}", test.display())).1
+}
+
+#[test]
+fn the_library_is_found_as_each_cargo_leaves_it() {
+    let dir = folder("layouts");
+    let put = |file: &str| {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        file
+    };
+    let test = put("old/deps/examples-1");
+    put("old/deps/lib");
+    assert_eq!(libraries_of(&test, "lib"), dir.join("old/deps"));
+    let test = put("new/build/infinity-dev/1a/out/examples-1a");
+    put("new/build/infinity/2b/out/lib");
+    std::thread::sleep(Duration::from_millis(50));
+    put("new/build/infinity/1c/out/lib");
+    put("new/build/infinity/3d/out/another");
+    assert_eq!(libraries_of(&test, "lib"), dir.join("new/build/infinity/1c/out"));
 }
 
 fn compile(sources: &[&str], with_infinity: bool, name: &str) -> PathBuf {

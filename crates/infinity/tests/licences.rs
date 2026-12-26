@@ -2,6 +2,8 @@
 //! What `system-tls` and `graviola-tls` are for: a library that a game under the GPL-2.0-only can take in.
 #![cfg(any(windows, target_os = "linux"))] // as the features are
 
+#[cfg(all(feature = "graviola-tls", target_os = "linux"))]
+use std::path::PathBuf;
 use std::process::Command;
 
 /// What everything in it can be taken under. All four go together with the GPL's version 2; the Apache-2.0 doesn't. For
@@ -11,19 +13,7 @@ const FINE: [&str; 4] = ["MIT", "BSD-3-Clause", "ISC", "Unicode-3.0"];
 /// Everything in this package's library, each as (name, licence).
 fn inside(package: &str, features: &[&str]) -> Vec<(String, String)> {
     let mut c = Command::new(env!("CARGO"));
-    c.args([
-        "tree",
-        "--locked",
-        "--offline",
-        "-p",
-        package,
-        "-e",
-        "normal,no-proc-macro",
-        "--prefix",
-        "none",
-        "-f",
-        "{p}|{l}",
-    ]);
+    c.args(["tree", "--locked", "-p", package, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}|{l}"]);
     let out = c.args(features).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let lines = String::from_utf8(out.stdout).unwrap();
@@ -62,11 +52,20 @@ fn graviolas_sha_3_is_left_out() {
     // From the third of its numbers on, as they lie in memory.
     let numbers = [0x8000_0000_0000_808a_u64, 0x8000_0000_8000_8000, 0x808b, 0x8000_0001];
     let table: Vec<u8> = numbers.iter().flat_map(|n| n.to_ne_bytes()).collect();
-    let has = |file: &std::path::Path| std::fs::read(file).unwrap().windows(table.len()).any(|w| w == table);
-    let built = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
-    assert!(!has(&built.join("libinfinity.so")), "SHA-3 is in the library");
-    let all = std::fs::read_dir(&built).unwrap().map(|f| f.unwrap().path());
-    let graviola =
-        all.filter(|f| f.extension().is_some_and(|e| e == "rlib") && f.to_string_lossy().contains("libgraviola-"));
-    assert!(graviola.map(|f| has(&f)).max().unwrap(), "graviola's own library has it, so this test would see it");
+    let has = |file: &PathBuf| std::fs::read(file).unwrap().windows(table.len()).any(|w| w == table);
+    let ours = built("infinity", |name| name == "libinfinity.so");
+    assert!(!ours.is_empty() && !ours.iter().any(has), "SHA-3 is in the library: {ours:?}");
+    let graviola = built("graviola", |name| name.starts_with("libgraviola") && name.ends_with(".rlib"));
+    assert!(graviola.iter().any(has), "graviola's own library has it, so this test would see it: {graviola:?}");
+}
+
+/// What cargo built of a package: beside this test, or since cargo 1.101 in `build/<package>/<hash>/out`.
+#[cfg(all(feature = "graviola-tls", target_os = "linux"))]
+fn built(package: &str, is: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let test = std::env::current_exe().unwrap();
+    let files = |dir: PathBuf| dir.read_dir().into_iter().flatten().filter_map(|f| Some(f.ok()?.path()));
+    let own = test.ancestors().find(|a| a.ends_with("build")).map(|b| b.join(package));
+    let folders = own.into_iter().flat_map(files).map(|hash| hash.join("out"));
+    let all = folders.chain(test.parent().map(PathBuf::from)).flat_map(files);
+    all.filter(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(&is)).collect()
 }

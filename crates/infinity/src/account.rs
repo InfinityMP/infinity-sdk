@@ -356,7 +356,8 @@ struct Lock(PathBuf);
 
 impl Lock {
     fn take(path: PathBuf) -> Result<Lock, String> {
-        for _ in 0..40 {
+        // 5 seconds: on a busy computer six programs one after the other took more than two.
+        for _ in 0..100 {
             match File::options().write(true).create_new(true).open(&path) {
                 Ok(mut f) => {
                     let _ = writeln!(f, "{}", std::process::id());
