@@ -280,6 +280,13 @@ static char ask_body[1600], ask_answer[48 * 1024], ask_bearer[512], ask_pass[140
 
 static const Site identity = {INF_IDENTITY_NAME, INF_IDENTITY_PORT, INF_IDENTITY_IP}, directory = {INF_DIRECTORY_NAME, INF_DIRECTORY_PORT, INF_DIRECTORY_IP};
 static const Site *web_site;  // who the open connection leads to
+i64 sdk_tick(void) NAME("_ZN2nn2os13GetSystemTickEv");  // 19.2 million a second
+static i64 now_ms(void) { return sdk_tick() / 19200; }
+// A request has 20 s in all, from looking its server up to the last byte of the answer. Else a server that sends a byte now and then, or
+// never stops sending, would hold the only thread that signs in for as long as it likes.
+static i64 web_until;
+static void web_begin(void) { web_until = now_ms() + 20000; }
+static _Bool web_late(void) { return now_ms() > web_until; }
 
 #ifdef INF_MADE_UP_WEB  // tests/module_test.c has its own servers. The real thing is tested by tests/network_test.py
 static _Bool web_open(const Site *site);
@@ -325,11 +332,12 @@ static int ask(const Site *site, const char *method, const char *path, const cha
     for (int i = 0; i < 2 && !t.full; i++) {
         const _Bool kept = web_site == site;
         u32 got = 0;
+        web_begin();
         if (!kept && !web_open(site)) break;
         const int whole = web_write(request, t.size) ? read_on(&got, &a) : -1;
         if (whole != 1) a.status = 0;
         if (whole != 1 || a.close) web_close();
-        if (whole == 1 || got || !kept) break;  // a connection that was idle may be gone by now: once more on a new one
+        if (whole == 1 || got || !kept || web_late()) break;  // a connection that was idle may be gone by now: once more on a new one
     }
     if (!a.status) ask_answer[0] = 0;
     memset(request, 0, sizeof request);
@@ -351,6 +359,7 @@ static int ask_list(Choice *out) {
     Text t = text_in(request, sizeof request);
     write_request(&t, &directory, "GET", "/v2/" INF_APP "/listings", 0, "");
     list_begin(&list, wanted.address, playing.address);
+    web_begin();
     for (_Bool more = !t.full && web_open(&directory) && web_write(request, t.size); more && !list.whole && !body.over && list.rank != ENTRY_WANTED;) {
         const int n = got < sizeof ask_answer - 1 ? web_read(ask_answer + got, sizeof ask_answer - 1 - got) : -1;
         if (n <= 0) break;
@@ -805,8 +814,6 @@ static void log_peer(_Bool out, Endpoint peer, i64 result) {
 #if INF_RELAY
 // ---- Players that can't reach each other (relay.h) ----
 
-i64 sdk_tick(void) NAME("_ZN2nn2os13GetSystemTickEv");  // 19.2 million a second
-static i64 relay_now(void) { return sdk_tick() / 19200; }
 static _Bool relay_lock;
 static void relay_enter(void) { while (__atomic_test_and_set(&relay_lock, __ATOMIC_ACQUIRE)) sdk_sleep(10000); }
 static void relay_leave(void) { __atomic_clear(&relay_lock, __ATOMIC_RELEASE); }
@@ -832,7 +839,7 @@ static i64 relay_out(int fd, const void *data, u64 size, int flags) {
 static _Bool relay_send(int fd, const void *data, u64 size, int flags, Endpoint to, i64 *sent) {
     if (size > RELAY_LARGEST || !server.ip) return 0;
     relay_enter();
-    const int through = relay_through(fd, to, relay_now());
+    const int through = relay_through(fd, to, now_ms());
     relay_leave();
     if (!through) return 0;
     if (through == 2) LOG(put("relay: no answer from "), put_address(to), put(", through the server from now on"));
@@ -851,7 +858,7 @@ static _Bool relay_send(int fd, const void *data, u64 size, int flags, Endpoint 
 static i64 relay_receive(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size) {
     u8 keep[RELAY_HEAD];
     relay_enter();
-    const _Bool silent = relay_silent(fd, relay_now());
+    const _Bool silent = relay_silent(fd, now_ms());
     relay_leave();
     if (silent) relay_head(keep, (Endpoint){0, 0}), relay_out(fd, keep, sizeof keep, 0);  // (the game asks for packets all the time)
     if (!from || !from_size || flags & ~0x80) return sdk_receive_from(fd, data, size, flags, from, from_size);  // MSG_DONTWAIT changes nothing here
@@ -866,7 +873,7 @@ static i64 relay_receive(int fd, void *data, u64 size, int flags, u8 *from, u32 
         Endpoint inside = sender;
         if (relayed || !udp_in(server, &inside, packet, 0)) {
             relay_enter();
-            const _Bool changes = relay_heard(fd, relayed ? player : sender, relayed, relay_now());
+            const _Bool changes = relay_heard(fd, relayed ? player : sender, relayed, now_ms());
             relay_leave();
             if (changes) LOG(put("relay: "), put_address(player), put(" sends through the server, so we do too"));
         }
@@ -889,7 +896,7 @@ i64 inf_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32
 #if INF_RELAY
     i64 through;
     if (!ours && relay_send(fd, data, size, flags, real, &through)) return through;
-    if (ours && is_relay(real)) relay_enter(), relay_talked(fd, relay_now()), relay_leave();
+    if (ours && is_relay(real)) relay_enter(), relay_talked(fd, now_ms()), relay_leave();
 #endif
     i64 sent = sdk_send_to(fd, data, size, flags, to, to_size);
     if (sent < 0) {

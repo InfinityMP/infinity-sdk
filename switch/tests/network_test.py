@@ -48,6 +48,7 @@ IDENTITY, DIRECTORY, SERVER, OTHER = "id.test.invalid", "list.test.invalid", "pl
 AT_IDENTITY, AT_DIRECTORY, AT_SERVER, AT_OTHER, BUILT_IN = "203.0.113.1", "203.0.113.4", "203.0.113.2", "203.0.113.3", "203.0.113.9"  # made-up addresses, led to 127.0.0.1 below
 ROUTER, PORT = "192.168.1.1", 7000
 NOT_YET, IN_PROGRESS, FAILED = -11, -115, -111  # the console's error numbers
+HALF = "half a record"  # (see Front)
 
 
 class Io(ctypes.Structure):
@@ -55,14 +56,14 @@ class Io(ctypes.Structure):
     _fields_ = [("open", ctypes.CFUNCTYPE(i, i)), ("connect", ctypes.CFUNCTYPE(i, i, ctypes.c_uint32, i)), ("send", ctypes.CFUNCTYPE(i, i, p, i)),
                 ("receive", ctypes.CFUNCTYPE(i, i, p, i)), ("send_to", ctypes.CFUNCTYPE(i, i, p, i, ctypes.c_uint32, i)),
                 ("writable", ctypes.CFUNCTYPE(i, i)), ("error", ctypes.CFUNCTYPE(i, i)), ("close", ctypes.CFUNCTYPE(None, i)),
-                ("pause", ctypes.CFUNCTYPE(None)), ("now", ctypes.CFUNCTYPE(ctypes.c_int64)), ("random", ctypes.CFUNCTYPE(None, p, i))]
+                ("pause", ctypes.CFUNCTYPE(None)), ("now", ctypes.CFUNCTYPE(ctypes.c_int64)), ("random", ctypes.CFUNCTYPE(None, p, i)), ("ticks", ctypes.CFUNCTYPE(ctypes.c_int64))]
 
 
 class Network:
     """The connections of the module. `places`: made-up address -> port on 127.0.0.1. Without them it is the real internet."""
 
     def __init__(self, places: dict[str, int] | None) -> None:
-        self.places, self.open_ones, self.answers, self.offline = places, {}, {}, False
+        self.places, self.open_ones, self.answers, self.offline, self.pace = places, {}, {}, False, 1  # pace: how fast the console's time runs
         self.clock, self.names, self.asked, self.opened, self.largest_send = time.time, {IDENTITY: AT_IDENTITY, DIRECTORY: AT_DIRECTORY, SERVER: AT_SERVER, OTHER: AT_OTHER}, [], 0, 1 << 20
 
     def open(self, stream: int) -> int:
@@ -137,7 +138,8 @@ class Network:
 
     def io(self) -> Io:
         pause, kinds = 0.02 if self.places is None else 0.002, dict(Io._fields_)
-        do = {"pause": lambda: time.sleep(pause), "now": lambda: int(self.clock()), "random": lambda to, n: ctypes.memmove(to, os.urandom(n), n) and None}
+        do = {"pause": lambda: time.sleep(pause), "now": lambda: int(self.clock()), "random": lambda to, n: ctypes.memmove(to, os.urandom(n), n) and None,
+              "ticks": lambda: int(time.monotonic() * 19_200_000 * self.pace)}
         return Io(**{k: kinds[k](do.get(k) or getattr(self, k)) for k in kinds})
 
 
@@ -166,11 +168,14 @@ class Front:
     """An HTTPS server that keeps its connections open and passes requests for IDENTITY and DIRECTORY on to infinity-dev, whose
     directory knows no secrets: `official` are the servers that it is to call so, and `hidden` those that it is to leave out.
     `instead`: what somebody else answers in the directory's place, a status and a page. `unknown`: the directory is asked for a game
-    that it doesn't know."""
+    that it doesn't know.
+    `slow`: the end of a path, and for each answer to it the pauses in seconds, with one byte after each and then the rest. None: it
+    says nothing at all. HALF: a TLS record that never gets whole. `flood`: the directory sends an endless list as fast as it can."""
 
     def __init__(self, certificate: Path, versions: tuple = ()) -> None:
         front = self
         self.requests, self.break_off, self.official, self.hidden, self.instead, self.unknown = [], False, set(), set(), None, False
+        self.slow, self.flood = {}, False
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version, timeout = "HTTP/1.1", 30
@@ -189,6 +194,16 @@ class Front:
                 to = {IDENTITY: INFINITY, DIRECTORY: BEHOLDER}.get(self.headers.get("Host"))
                 if not to:
                     return self.send_error(421)
+                if to == BEHOLDER and front.flood:
+                    self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"items":[')
+                    end = time.monotonic() + 12  # (a module without a limit fails the test, and doesn't stop it)
+                    try:
+                        while time.monotonic() < end:
+                            self.wfile.write(b" " * 8192)
+                    except OSError:
+                        pass
+                    self.close_connection = True
+                    return
                 if to == BEHOLDER and front.instead:
                     return self.send_error(*front.instead)
                 c = http.client.HTTPConnection("127.0.0.1", int(to.rpartition(":")[2]), timeout=10)
@@ -199,12 +214,33 @@ class Front:
                     answer = json.loads(data)
                     answer["items"] = [{**i, **({"official": True} if i["endpoint"] in front.official else {})} for i in answer["items"] if i["endpoint"] not in front.hidden]
                     data = json.dumps(answer).encode()
-                self.send_response(r.status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
                 c.close()
+                waiting = next((v for k, v in front.slow.items() if self.path.endswith(k)), [])
+                pauses = waiting.pop(0) if waiting else []
+                if pauses is None:
+                    time.sleep(6)
+                    self.close_connection = True
+                    return
+                if pauses is HALF:
+                    with socket.fromfd(self.connection.fileno(), socket.AF_INET, socket.SOCK_STREAM) as raw:
+                        try:
+                            raw.sendall(b"\x17\x03\x03\x10\x00")
+                            for _ in range(20):
+                                time.sleep(0.3)
+                                raw.sendall(b"x")
+                        except OSError:
+                            pass
+                    self.close_connection = True
+                    return
+                answer = b"HTTP/1.1 %d OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (r.status, len(data)) + data
+                try:
+                    for pause in pauses:  # a byte after each, and then the rest
+                        time.sleep(pause)
+                        self.wfile.write(answer[:1])
+                        answer = answer[1:]
+                    self.wfile.write(answer)
+                except OSError:
+                    self.close_connection = True
 
             do_GET = do_POST = do_DELETE = handle_any
 
@@ -303,6 +339,43 @@ def refusals(check: Checks, dll: ctypes.CDLL, net: Network, front: Front, folder
     check(look(dll, keys)[0] == 0, "an answer that breaks off is no answer")
     front.break_off = False
     check("look at the console's date and time" in dll.log_lines().decode(), "the log says when the clock is wrong")
+
+
+def slow_servers(check: Checks, dll: ctypes.CDLL, net: Network, front: Front, login: bytes) -> None:
+    """A request has 20 seconds, whatever the server does. The console's time runs ten times as fast here."""
+    keys, tokens = "/identity/v1/keys", "/identity/v1/tokens"
+
+    def timed(what) -> tuple[object, float]:
+        began = time.monotonic()
+        return what(), (time.monotonic() - began) * net.pace
+
+    net.pace = 10
+    front.slow = {keys: [[0.08] * 13]}
+    (status, body), took = timed(lambda: look(dll, keys))
+    check(status == 200 and b'"publicKey"' in body and 10 < took < 20, f"a server that is slow, but there within 20 seconds ({took:.0f}), is heard out")
+    front.slow = {keys: [[0.3] * 40]}
+    (status, _), took = timed(lambda: look(dll, keys))
+    check(status == 0 and 19 < took < 30, f"one that sends a byte now and then isn't waited for any longer ({took:.0f} seconds)")
+    # The same on a connection that has served a request before: signing in is on it.
+    dll.choose(None)
+    front.requests, front.slow = [], {tokens: [[0.3] * 40]}
+    token, took = timed(lambda: dll.play(login))
+    check(token == b"" and 19 < took < 35 and front.requests.count(f"POST {tokens}") == 1, f"nor on a connection that is open already ({took:.0f} seconds)")
+    dll.choose(None)
+    front.requests, front.slow = [], {tokens: [HALF]}
+    token, took = timed(lambda: dll.play(login))
+    check(token == b"" and 19 < took < 35 and front.requests.count(f"POST {tokens}") == 1, f"and not asked again when the bytes never make a whole ({took:.0f} seconds)")
+    # That connection turns out to be dead, which takes up to 10 seconds. The second try has 20 of its own.
+    dll.choose(None)
+    front.requests, front.slow = [], {tokens: [None, [0.08] * 13]}
+    token, took = timed(lambda: dll.play(login))
+    check(token.startswith(b"nplnid1.") and took > 20 and front.requests.count(f"POST {tokens}") == 2, f"a second try has as much time as the first ({took:.0f} seconds in all)")
+    front.slow, front.flood = {}, True
+    dll.choose(None)
+    at, took = timed(dll.ask_directory)
+    check(at == b"" and 19 < took < 30, f"a list that comes fast and never ends is given up too ({took:.0f} seconds)")
+    front.flood, net.pace = False, 1
+    check("web: 20 seconds weren't enough" in dll.log_lines().decode() and dll.play(login).startswith(b"nplnid1."), "the log says so, and the next sign-in works")
 
 
 def main() -> int:
@@ -423,6 +496,9 @@ def main() -> int:
         front.unknown = True
         check(dll.play(login) == b"" and "the directory doesn't know this game" in dll.log_lines().decode(), "when the directory itself says that it has no such game, nobody signs in")
         front.unknown = False
+        dll.choose(keep)
+        dll.play(login)
+        slow_servers(check, dll, net, front, login)
         dll.choose(keep)
         dll.play(login)
         net.names.pop(OTHER)

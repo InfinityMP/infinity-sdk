@@ -164,6 +164,7 @@ static u32 web_find(const Site *site) {
     return finds++, home.known;
 }
 #endif
+static i64 web_slow;  // the milliseconds that pass before anything comes
 static void web_close(void) { web_site = 0; }
 static _Bool web_open(const Site *site) {
     if (web_down || (list_down && site == &directory)) return 0;
@@ -176,7 +177,8 @@ static _Bool web_write(const char *text, u32 size) {
     return 1;  // (a connection that is gone only shows it when its answer doesn't come)
 }
 static int web_read(char *to, u32 room) {
-    if (web_gone || web_down) return -1;
+    clock_ms += web_slow;
+    if (web_gone || web_down || web_late()) return -1;
     if (!web_answered) web_calls++, answer_request();
     u32 n = 0;
     for (; n < web_piece && n < room && web_told < web_answered; n++) to[n] = web_answer[web_told++];
@@ -1006,6 +1008,23 @@ static void unknown_game(void) {
     CHECK(ask_token() && AT_OFFICIAL);
 }
 
+// Each request has its own 20 seconds. network_test.py has the real thing.
+static void slow_web(void) {
+    const i64 before = clock_ms;
+    to_play(), web_slow = 15000;
+    for (int i = 0; i < 2; i++) {
+        choose("https://play.test.invalid:8460");
+        CHECK(ask_token() && AT_PLAY && list_asked == 1);
+    }
+    web_slow = 20001, choose("https://play.test.invalid:8460");
+    CHECK(!ask_token() && AT_PLAY);  // nobody is there in time, and that says nothing about the server
+    web_slow = 0;
+    CHECK(ask_token() && AT_PLAY);
+    to_official(), choose("");
+    CHECK(ask_token() && AT_OFFICIAL);
+    clock_ms = before;  // (the tests between players count from there)
+}
+
 static void others(void) {
     u8 a[16];
     // Another player: packets pass unchanged, and a failure keeps the error that the game will ask for.
@@ -1168,7 +1187,7 @@ __declspec(dllexport) const char *run_tests(int *failed) {
     log_flush();
     CHECK(log_size && sent_log_size == log_size);
     log_settled = 1, active = 1;
-    login_files(), choices(), lists(), refusals(), answers(), lookups(), account(), chosen_server(), unknown_game(), names(), sockets(), game_tests(), others(), relays(), tls(), logs();
+    login_files(), choices(), lists(), refusals(), answers(), lookups(), account(), chosen_server(), unknown_game(), slow_web(), names(), sockets(), game_tests(), others(), relays(), tls(), logs();
     report[report_size] = 0;
     *failed = failures;
     return report;

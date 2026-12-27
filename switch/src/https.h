@@ -90,10 +90,15 @@ static int web_connect(Endpoint e) {
     return -1;
 }
 
-// Moves the connection on until `wanted` (BR_SSL_SENDAPP or BR_SSL_RECVAPP) is possible. 0: it is over, or 10 s passed in silence.
+// Moves the connection on until `wanted` (BR_SSL_SENDAPP or BR_SSL_RECVAPP) is possible. 0: it is over, 10 s passed in silence, or the
+// request's time is up.
 static _Bool web_run(u32 wanted) {
     br_ssl_engine_context *e = &web.client.eng;
     for (u32 silent = 0; silent < 500;) {
+        if (web_late()) {
+            LOG(put("web: 20 seconds weren't enough"));
+            return 0;
+        }
         const u32 state = br_ssl_engine_current_state(e);
         size_t size = 0;
         i64 n;
@@ -155,7 +160,7 @@ static _Bool web_open(const Site *site) {
     memset(random, 0, sizeof random);
     if (br_ssl_client_reset(&web.client, site->name, 0) && web_run(BR_SSL_SENDAPP)) return web_site = site, 1;
     const int error = br_ssl_engine_last_error(e);
-    LOG(put("web: "), put(site->name), put(error == BR_ERR_X509_EXPIRED ? " isn't accepted: look at the console's date and time" : " isn't accepted: "),
+    if (!web_late()) LOG(put("web: "), put(site->name), put(error == BR_ERR_X509_EXPIRED ? " isn't accepted: look at the console's date and time" : " isn't accepted: "),
         error == BR_ERR_X509_EXPIRED ? (void)0 : put_number((u64)error, 10));
     web_close();
     return 0;

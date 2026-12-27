@@ -16,6 +16,7 @@ typedef struct {
     void (*pause)(void);
     i64 (*now)(void);
     void (*random)(void *to, int size);
+    i64 (*ticks)(void);
 } Io;
 static Io io;
 static int last_error;
@@ -71,7 +72,7 @@ int sdk_get_option(int fd, int level, int name, void *value, u32 *size) {
 }
 int sdk_set_option(int fd, int level, int name, const void *value, u32 size) { (void)fd, (void)level, (void)name, (void)value, (void)size; return 0; }
 int sdk_close(int fd) { io.close(fd); return 0; }
-i64 sdk_tick(void) { return 0; }  // (only for packets between players, which module_test.c tests)
+i64 sdk_tick(void) { return io.ticks(); }
 int sdk_get_error(void) { return last_error; }
 void sdk_set_error(int error) { last_error = error; }
 void sdk_random(void *to, u64 size) { io.random(to, (int)size); }
