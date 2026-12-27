@@ -1127,8 +1127,9 @@ impl RecordsList {
     /// How long that will do.
     fn ask(&mut self) -> Duration {
         let answer = self.http.send(Method::Get, &self.url, &[], None, BEHOLDER_WAIT);
-        // Not everything that answers is Beholder: only its own word drops a result.
-        let list = |r: &Reply| r.ok() && r.body["items"].is_array() || r.status == 404 && r.code() == "UNKNOWN_GAME";
+        // Only Beholder's own word that there is none drops a result: not everything that answers is Beholder, one from before
+        // this knew nothing of leaderboards, and one that has just started may not know the apps yet.
+        let list = |r: &Reply| r.ok() && r.body["records"].is_string() || r.status == 404 && r.code() == "UNKNOWN_GAME";
         match answer {
             Ok(r) if list(&r) => {
                 let named = r.body["records"].as_str().map(crate::base).filter(|a| self.good(a));
@@ -1303,7 +1304,7 @@ mod tests {
     fn the_list_says_where_the_leaderboards_are() {
         use serde_json::json;
         type Said = (u16, Value, &'static str);
-        let says: Arc<Mutex<Said>> = Arc::new(Mutex::new((200, json!({"items": []}), "")));
+        let says: Arc<Mutex<Said>> = Arc::new(Mutex::new((200, Value::Null, "")));
         let it = says.clone();
         let (url, seen) = crate::session::tests::serve(Arc::new(move |_| it.lock().unwrap().clone()));
         let lines = Arc::new(Mutex::new(0));
@@ -1318,7 +1319,7 @@ mod tests {
         let named = |a: &str| (200, json!({"items": [], "records": a}), "");
         let none = Err(Trouble::Refused { code: "NO_RECORDS".into(), retry: NO_RECORDS_FOR });
         let away = |secs| Err(Trouble::Unreachable { retry: Duration::from_secs(secs) });
-        assert_eq!(at(0, (200, json!({"items": []}), "")), none);
+        assert_eq!(at(0, named("")), none);
         assert_eq!(at(59, named("https://records.example.net")), none, "it was asked a moment ago");
         assert_eq!((seen.lock().unwrap().len(), *lines.lock().unwrap()), (1, 1), "asked once, and said why");
         assert_eq!(seen.lock().unwrap()[0].line, "GET /v2/testgame/listings");
@@ -1329,9 +1330,10 @@ mod tests {
         assert_eq!(at(127, (429, Value::Null, "Retry-After: 900\r\n")), away(60));
         assert_eq!(at(187, (200, json!("Welcome"), "")), away(5));
         assert_eq!(at(192, (404, Value::Null, "")), away(5));
+        assert_eq!(at(197, (200, json!({"items": []}), "")), away(5), "a Beholder that knows nothing of leaderboards");
         let long = format!("https://{}", "a".repeat(201));
         let odd = ["", "http://records.example.net", "https://", "https://a/b", "https://a?b", "https://a@b", "https://a b"];
-        let mut now = 197;
+        let mut now = 202;
         for a in odd.into_iter().chain(["https://a\nb", long.as_str()]) {
             assert_eq!(at(now, named(a)), none, "{a:?}");
             now += 60;
@@ -1340,7 +1342,7 @@ mod tests {
         assert_eq!(at(now, named("https://Records.example.net:8443/")), one);
         // It stays until there is another: the list is away, or forgot it.
         assert_eq!(at(now + 600, (503, Value::Null, "")), one);
-        assert_eq!(at(now + 660, (200, json!({"items": []}), "")), one);
+        assert_eq!(at(now + 660, named("")), one);
         assert_eq!(at(now + 720, named("https://new.example.net")), Ok("https://new.example.net".into()));
         assert!(!RecordsList::new(Log::default(), Http::default(), crate::BEHOLDER, "x").good("http://127.0.0.1:80"));
     }
