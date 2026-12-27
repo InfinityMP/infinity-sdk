@@ -193,8 +193,13 @@ impl Session {
 
     /// The account on this device, whether or not the service answers.
     pub fn on_device(&self) -> Option<String> {
+        self.name_and_mark().map(|(name, _)| name)
+    }
+
+    /// Also what it is known by when the player is renamed ([`account::mark`]).
+    pub(crate) fn name_and_mark(&self) -> Option<(String, String)> {
         match (self.read)() {
-            Lookup::SignedIn(a) => Some(a.name),
+            Lookup::SignedIn(a) => Some((a.name.clone(), account::mark(Some(&a)))),
             _ => None,
         }
     }

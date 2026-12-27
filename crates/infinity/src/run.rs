@@ -1147,6 +1147,8 @@ fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble>
 struct Known {
     /// The account's id.
     player: Option<(u64, Player)>,
+    /// What this computer knows that account by.
+    mark: String,
     /// Why it gives this game no pass, and until when it is not asked again.
     no: Option<(u64, Instant, Trouble)>,
 }
@@ -1167,6 +1169,8 @@ fn who(session: &Session, known: &mut Known) -> Me {
         let id = crate::token::account_of(&token).unwrap_or_default();
         let p = Player { name: crate::clean(&s.name, 31), id, since: 0, until: 0 };
         known.player = Some((s.number, p.clone()));
+        known.mark =
+            session.name_and_mark().filter(|(name, _)| *name == s.name).map(|(_, mark)| mark).unwrap_or_default();
         Ok(p)
     });
     let (sign, online) = (Sign::In, true);
@@ -1174,11 +1178,12 @@ fn who(session: &Session, known: &mut Known) -> Me {
         Ok(p) => Me { sign, online, name: p.name, id: p.id, ..Me::default() },
         Err(Trouble::SignedOut) => Me::default(),
         Err(t) => {
-            let name = session.on_device().unwrap_or_default();
+            let (name, mark) = session.name_and_mark().unwrap_or_default();
             let wait = matches!(&t, Trouble::Unreachable { .. })
                 || matches!(&t, Trouble::Refused { code, .. } if code == "RATE_LIMITED" || code.starts_with("HTTP 5"));
             if wait {
-                let same = known.player.as_ref().filter(|(_, p)| p.name == name);
+                // By its key, so that a new name is no other player.
+                let same = known.player.as_ref().filter(|_| !mark.is_empty() && mark == known.mark);
                 let id = same.map(|(_, p)| p.id.clone()).unwrap_or_default();
                 return Me { sign, name, id, ..Me::default() };
             }
@@ -1190,6 +1195,47 @@ fn who(session: &Session, known: &mut Known) -> Me {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While the service is away, a new name is no other player, and another account is no old friend.
+    #[test]
+    fn a_renamed_player_is_the_same_without_the_network() {
+        use crate::account::{self, Account, Secret};
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let up = Arc::new(AtomicBool::new(true));
+        let is_up = up.clone();
+        let token = crate::token::tests::sign(&SigningKey::from_bytes(&[3; 32]), "Ann", SELF, 1000);
+        let (url, _) = crate::session::tests::serve(Arc::new(move |s| match s.line.as_str() {
+            _ if !is_up.load(Relaxed) => (503, Value::Null, ""),
+            "POST /identity/v1/presence" => {
+                (200, serde_json::json!({"token": "t", "name": "Ann", "uid": "uid-Ann"}), "")
+            }
+            _ => (200, serde_json::json!({ "token": token }), ""),
+        }));
+        let dir = std::env::temp_dir().join(format!("infinity-sdk-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, key: &str| {
+            let secret = Secret::new(format!("d.{}.{}", key.repeat(4), "1b".repeat(16)));
+            account::put(&dir.join(account::FILE), &url, &Account { name: name.into(), secret }, true).unwrap();
+        };
+        let app = AppKey::read("app_testgame_01").unwrap();
+        let session = Session::new(Log::default(), Http::default(), &url, app, Some(dir.clone()));
+        let mut known = Known::default();
+        let mut look = |online: bool| {
+            let me = who(&session, &mut known);
+            assert_eq!((me.sign, me.online), (Sign::In, online), "{me:?}");
+            (me.name, me.id)
+        };
+        let is = |name: &str, id: &str| (name.to_string(), id.to_string());
+        put("Ann", "0a");
+        assert_eq!(look(true), is("Ann", "uid-Ann"));
+        up.store(false, Relaxed);
+        put("Anna", "0a");
+        assert_eq!(look(false), is("Anna", "uid-Ann"));
+        put("Bob", "0b");
+        assert_eq!(look(false), is("Bob", ""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn two_copies_of_a_game_in_one_folder_are_not_the_same() {

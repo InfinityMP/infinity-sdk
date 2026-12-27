@@ -339,7 +339,7 @@ fn own_at(k: &str, game: &str) -> String {
 
 /// What a game's own entry remembers the account for every game by. Nothing in it is secret: a key's number, which stays
 /// when the player is renamed, or the name.
-fn mark(shared: Option<&Account>) -> String {
+pub(crate) fn mark(shared: Option<&Account>) -> String {
     let Some(a) = shared else { return NOBODY.into() };
     a.key_number().map_or_else(|| a.name.to_ascii_lowercase(), |n| format!("d.{}", n.to_ascii_lowercase()))
 }
