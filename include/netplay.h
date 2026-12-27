@@ -141,7 +141,7 @@ typedef struct NetplayGame {
      * its own network's and leaves the rest. */
     const char *keys;
     /* The address of the server that keeps this game's leaderboards: "https://records.example.net". NULL: the server the
-     * game is on has them, or there are none. */
+     * game is on has them, or the one that the network knows for this game, or there are none. */
     const char *records;
 } NetplayGame;
 

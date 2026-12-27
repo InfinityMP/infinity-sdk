@@ -10,7 +10,7 @@
 
 use crate::account::{Secret, name_ok};
 use crate::app::AppKey;
-use crate::http::{Http, Method, QUICK};
+use crate::http::{Http, Method, QUICK, Reply};
 use crate::line::random;
 use crate::own::{self, Mine};
 use crate::rooms::{Came, Event, Now, Rooms, Stage, stand_in, stands_for};
@@ -45,6 +45,9 @@ const FRIENDS_LOOK: Duration = Duration::from_secs(1);
 /// How long a goodbye may take when the game closes.
 const GOODBYE: Duration = Duration::from_secs(2);
 const BEHOLDER_WAIT: Duration = Duration::from_secs(8);
+/// How long it is believed what Beholder said of the game's records server, and that there is none.
+const RECORDS_FOR: Duration = Duration::from_secs(600);
+const NO_RECORDS_FOR: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
 pub struct Settings {
@@ -55,7 +58,8 @@ pub struct Settings {
     pub folder: PathBuf,
     pub identity: String,
     pub beholder: String,
-    /// The address of the game's records server, which has its leaderboards. Empty: the server the game is on has them.
+    /// The address of the game's records server, which has its leaderboards. Empty: the server the game is on has them, or on
+    /// none the one that Beholder's list names.
     pub records: String,
     /// Another folder for the account file every Infinity game shares.
     pub accounts: Option<PathBuf>,
@@ -187,7 +191,6 @@ struct Shared {
     net: Condvar,
     game: String,
     records: String,
-    log: Log,
     start: Instant,
 }
 
@@ -294,7 +297,6 @@ impl Infinity {
             net: Condvar::new(),
             game,
             records: crate::base(&s.records),
-            log: s.log.clone(),
             start: Instant::now(),
         });
         {
@@ -308,6 +310,7 @@ impl Infinity {
         let mut inf = Infinity { shared: shared.clone(), threads: Vec::new(), jobs: Some(jobs.clone()) };
         let (a, b, c, d, e) = (shared.clone(), shared.clone(), shared.clone(), shared.clone(), shared);
         let theirs = session.clone();
+        let list = RecordsList::new(s.log.clone(), session.http().clone(), &beholder, &a.game);
         let spawn =
             |name: &str, run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(run);
         let mut all = vec![
@@ -321,7 +324,7 @@ impl Infinity {
                     ask_identity(&c, &session);
                 }),
             ),
-            spawn("infinity-friends", Box::new(move || ask_friends(&d, &theirs))),
+            spawn("infinity-friends", Box::new(move || ask_friends(&d, &theirs, list))),
         ];
         if s.own_accounts {
             let log = s.log.clone();
@@ -498,24 +501,16 @@ impl Infinity {
         if !lines.iter().any(|l| l.id == me.1) {
             return code::ARGUMENT;
         }
-        let Some(at) = self.records(&c) else {
-            drop(c);
-            return self.no_records();
-        };
+        let at = self.records(&c);
         let r = c.scores.report(Report { at, board: board.into(), id, lines }, Instant::now());
         self.shared.friends.notify_all();
         r
     }
 
-    /// The address of whoever has the leaderboards now.
-    fn records(&self, c: &Core) -> Option<String> {
+    /// The address of whoever has the leaderboards now. Empty: Beholder's list knows ([`RecordsList`]).
+    fn records(&self, c: &Core) -> String {
         let named = Some(self.shared.records.as_str()).filter(|r| !r.is_empty());
-        named.or(c.social.server()).map(String::from)
-    }
-
-    fn no_records(&self) -> i32 {
-        self.shared.log.line("no leaderboards: the game names no records server, and is on no server");
-        code::REFUSED
+        named.or(c.social.server()).unwrap_or_default().into()
     }
 
     /// The account and name of a player of this room, or of the last one. 0, or our own number: the player here.
@@ -532,10 +527,7 @@ impl Infinity {
         if c.me.sign != Sign::In {
             return code::SIGNED_OUT;
         }
-        let Some(at) = self.records(&c) else {
-            drop(c);
-            return self.no_records();
-        };
+        let at = self.records(&c);
         let r = c.scores.ask(Ask { at, board: board.into(), which, first: first.max(1), count });
         self.shared.friends.notify_all();
         r
@@ -998,7 +990,7 @@ fn shown(f: &SignIn) -> Me {
 }
 
 /// The friends' thread.
-fn ask_friends(shared: &Shared, session: &Session) {
+fn ask_friends(shared: &Shared, session: &Session, mut list: RecordsList) {
     loop {
         // Not while the game waits for us: a sign-in may be on its way in there.
         let online = {
@@ -1024,7 +1016,7 @@ fn ask_friends(shared: &Shared, session: &Session) {
         };
         let answer = match &job {
             Next::Social(work) => do_work(session, work, &shared.game),
-            Next::Scores(work, ids) => ask_scores(session, work, ids),
+            Next::Scores(work, ids) => ask_scores(session, &mut list, work, ids),
         };
         let (mut c, now) = (shared.lock(), Instant::now());
         // Somebody else may have signed in meanwhile: this is not for them.
@@ -1096,8 +1088,77 @@ impl Core {
     }
 }
 
+/// Where the leaderboards are of a game that names no records server and is on no server: Beholder's list of the game
+/// says it, from the page of the game's app.
+struct RecordsList {
+    log: Log,
+    http: Http,
+    url: String,
+    /// The last one it named, which stays when it names none any more: nobody can say then whether that is meant.
+    known: Option<String>,
+    /// Why there is none.
+    why: Trouble,
+    /// It is asked again then.
+    next: Option<Instant>,
+}
+
+impl RecordsList {
+    fn new(log: Log, http: Http, beholder: &str, game: &str) -> RecordsList {
+        let why = Trouble::Unreachable { retry: Duration::ZERO };
+        RecordsList { log, http, url: format!("{beholder}/v2/{game}/listings"), known: None, why, next: None }
+    }
+
+    /// `https://host[:port]`; on a network of this computer alone, `http` too.
+    fn good(&self, address: &str) -> bool {
+        let http = Some(address).filter(|a| crate::http::is_local(&self.url) && crate::http::is_local(a));
+        let rest = address.strip_prefix("https://").or(http.and_then(|a| a.strip_prefix("http://"))).unwrap_or("");
+        let part = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
+        (1..=200).contains(&rest.len()) && rest.chars().all(part)
+    }
+
+    fn address(&mut self, now: Instant) -> Result<String, Trouble> {
+        if self.next.is_none_or(|n| n <= now) {
+            let wait = self.ask();
+            self.next = Some(now + wait);
+        }
+        self.known.clone().ok_or_else(|| self.why.clone())
+    }
+
+    /// How long that will do.
+    fn ask(&mut self) -> Duration {
+        let answer = self.http.send(Method::Get, &self.url, &[], None, BEHOLDER_WAIT);
+        // Not everything that answers is Beholder: only its own word drops a result.
+        let list = |r: &Reply| r.ok() && r.body["items"].is_array() || r.status == 404 && r.code() == "UNKNOWN_GAME";
+        match answer {
+            Ok(r) if list(&r) => {
+                let named = r.body["records"].as_str().map(crate::base).filter(|a| self.good(a));
+                if named.is_some() {
+                    self.known = named;
+                    return RECORDS_FOR;
+                }
+                if self.known.is_none() {
+                    self.log.line(
+                        "no leaderboards: the game names no records server and is on no server, and the list has none \
+                         for it. It goes on the page of the game's app",
+                    );
+                }
+                self.why = Trouble::Refused { code: "NO_RECORDS".into(), retry: NO_RECORDS_FOR };
+                NO_RECORDS_FOR
+            }
+            Ok(Reply { retry_after, .. }) => self.away(retry_after),
+            Err(_) => self.away(None),
+        }
+    }
+
+    fn away(&mut self, wait: Option<Duration>) -> Duration {
+        let retry = wait.unwrap_or_default().clamp(Duration::from_secs(5), NO_RECORDS_FOR);
+        self.why = Trouble::Unreachable { retry };
+        if self.known.is_some() { NO_RECORDS_FOR } else { retry }
+    }
+}
+
 /// Asks the server that has the board, as `docs/records.md` says.
-fn ask_scores(session: &Session, work: &scores::Work, ids: &[String]) -> Result<Value, Trouble> {
+fn ask_scores(session: &Session, list: &mut RecordsList, work: &scores::Work, ids: &[String]) -> Result<Value, Trouble> {
     let (at, method, path, body) = match work {
         scores::Work::Send(r) => {
             let lines: Vec<Value> = r.lines.iter().map(Line::json).collect();
@@ -1119,7 +1180,8 @@ fn ask_scores(session: &Session, work: &scores::Work, ids: &[String]) -> Result<
             }
         }
     };
-    session.call_with_pass(at, method, &format!("{at}/v1/boards/{path}"), body.as_ref())
+    let at = if at.is_empty() { list.address(Instant::now())? } else { at.clone() };
+    session.call_with_pass(&at, method, &format!("{at}/v1/boards/{path}"), body.as_ref())
 }
 
 fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble> {
@@ -1235,6 +1297,52 @@ mod tests {
         put("Bob", "0b");
         assert_eq!(look(false), is("Bob", ""));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_list_says_where_the_leaderboards_are() {
+        use serde_json::json;
+        type Said = (u16, Value, &'static str);
+        let says: Arc<Mutex<Said>> = Arc::new(Mutex::new((200, json!({"items": []}), "")));
+        let it = says.clone();
+        let (url, seen) = crate::session::tests::serve(Arc::new(move |_| it.lock().unwrap().clone()));
+        let lines = Arc::new(Mutex::new(0));
+        let to = lines.clone();
+        let log = Log::new(move |_| *to.lock().unwrap() += 1);
+        let mut list = RecordsList::new(log, Http::default(), &url, "testgame");
+        let start = Instant::now();
+        let mut at = |secs, said: Said| {
+            *says.lock().unwrap() = said;
+            list.address(start + Duration::from_secs(secs))
+        };
+        let named = |a: &str| (200, json!({"items": [], "records": a}), "");
+        let none = Err(Trouble::Refused { code: "NO_RECORDS".into(), retry: NO_RECORDS_FOR });
+        let away = |secs| Err(Trouble::Unreachable { retry: Duration::from_secs(secs) });
+        assert_eq!(at(0, (200, json!({"items": []}), "")), none);
+        assert_eq!(at(59, named("https://records.example.net")), none, "it was asked a moment ago");
+        assert_eq!((seen.lock().unwrap().len(), *lines.lock().unwrap()), (1, 1), "asked once, and said why");
+        assert_eq!(seen.lock().unwrap()[0].line, "GET /v2/testgame/listings");
+        assert_eq!(at(60, (404, json!({"error": {"code": "UNKNOWN_GAME"}}), "")), none);
+        // Whatever isn't Beholder's own word says nothing, and a result is kept.
+        assert_eq!(at(120, (503, Value::Null, "Retry-After: 7\r\n")), away(7));
+        assert_eq!(at(126, named("https://records.example.net")), away(7), "nor is it asked before that");
+        assert_eq!(at(127, (429, Value::Null, "Retry-After: 900\r\n")), away(60));
+        assert_eq!(at(187, (200, json!("Welcome"), "")), away(5));
+        assert_eq!(at(192, (404, Value::Null, "")), away(5));
+        let long = format!("https://{}", "a".repeat(201));
+        let odd = ["", "http://records.example.net", "https://", "https://a/b", "https://a?b", "https://a@b", "https://a b"];
+        let mut now = 197;
+        for a in odd.into_iter().chain(["https://a\nb", long.as_str()]) {
+            assert_eq!(at(now, named(a)), none, "{a:?}");
+            now += 60;
+        }
+        let one = Ok("https://records.example.net:8443".to_string());
+        assert_eq!(at(now, named("https://Records.example.net:8443/")), one);
+        // It stays until there is another: the list is away, or forgot it.
+        assert_eq!(at(now + 600, (503, Value::Null, "")), one);
+        assert_eq!(at(now + 660, (200, json!({"items": []}), "")), one);
+        assert_eq!(at(now + 720, named("https://new.example.net")), Ok("https://new.example.net".into()));
+        assert!(!RecordsList::new(Log::default(), Http::default(), crate::BEHOLDER, "x").good("http://127.0.0.1:80"));
     }
 
     #[test]

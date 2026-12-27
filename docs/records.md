@@ -7,7 +7,8 @@ The questions go to `ADDRESS`, which is one of these:
 
 - your game server's public address, the one players connect to and passes are made out to;
 - for a game whose rooms its players keep, and for a server that has no web address: a **records server**, whose address you name on your
-  app's page. [`infinity-scores`](../crates/infinity-scores/README.md) is a ready-made one.
+  app's page. The network's list of your game tells it to everyone (`records` in Beholder's `GET /v2/<game>/listings`), and the SDK
+  reads it there, so your game doesn't have to know it. [`infinity-scores`](../crates/infinity-scores/README.md) is a ready-made one.
 
 They are HTTPS requests with JSON answers, in UTF-8. **Everybody may ask, without a sign-in.** Whoever reads an answer skips what they
 don't know, so you may say more than what is here.

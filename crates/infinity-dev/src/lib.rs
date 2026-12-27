@@ -5,7 +5,11 @@
 
 mod discord;
 
-use axum::Router;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::{Router, middleware};
 use beholder_core::http::{AppState, Relay};
 use ed25519_dalek::SigningKey;
 use identity::http::{Accounts, NoSeats};
@@ -120,6 +124,31 @@ fn serve(l: TcpListener, app: Router) {
     tokio::spawn(async move { axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await });
 }
 
+/// In the network the list names the records server of a game whose app is public, from the app's page. There are no apps
+/// here: it names ours.
+fn tell_records(list: Router, records: &str) -> Router {
+    let records = records.to_string();
+    list.layer(middleware::from_fn(move |r: Request, next: Next| {
+        let (records, listings) = (records.clone(), r.uri().path().ends_with("/listings"));
+        async move {
+            let answer = next.run(r).await;
+            if !listings || !answer.status().is_success() {
+                return answer;
+            }
+            let (mut head, body) = answer.into_parts();
+            let Ok(body) = axum::body::to_bytes(body, 1 << 20).await else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                return Response::from_parts(head, body.into());
+            };
+            v["records"] = records.into();
+            head.headers.remove(axum::http::header::CONTENT_LENGTH);
+            Response::from_parts(head, v.to_string().into())
+        }
+    }))
+}
+
 /// Two neighbouring ports for each relay session: a stretch that is free, and a socket just before it, which keeps
 /// other networks away for as long as it is there.
 fn session_ports() -> Result<((u16, u16), std::net::UdpSocket), String> {
@@ -190,7 +219,8 @@ impl Network {
         let relay = Relay { addr: at.to_string(), key: passes };
         let state = AppState::new(games, false, beholder_core::http::system_clock()).with_relay(relay);
         let (listener, beholder) = listen(ports.beholder).await?;
-        serve(listener, beholder_core::http::router(state.clone()));
+        let (records_listener, records) = listen(ports.records).await?;
+        serve(listener, tell_records(beholder_core::http::router(state.clone()), &records));
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;
@@ -199,7 +229,6 @@ impl Network {
             }
         });
 
-        let (listener, records) = listen(ports.records).await?;
         std::fs::create_dir_all(records_folder(folder)).map_err(err("the records server's folder"))?;
         let who = infinity::server::Server::open(infinity::server::Config {
             game: game.into(),
@@ -214,7 +243,7 @@ impl Network {
         let friends = infinity_scores::friends::identity(&identity);
         let service = Service::new(boards, store, &records, Box::new(move |pass| who.check(pass)), friends);
         tokio::spawn(service.clone().decide());
-        serve(listener, service.clone().router());
+        serve(records_listener, service.clone().router());
         let (boards, run) = (service, tokio::runtime::Handle::current());
         Ok(Network { identity, beholder, records, folder: folder.into(), accounts, boards, run, _ports: held })
     }

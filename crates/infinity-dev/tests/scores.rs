@@ -149,16 +149,19 @@ fn a_player_alone_reports_their_own() {
 }
 
 #[test]
-fn without_a_records_server_the_boards_are_those_of_the_server_the_game_is_on() {
+fn a_game_that_names_no_records_server_uses_its_servers_or_the_lists() {
     let mut p = Player::with(4, |s| s.records.clear());
-    let ask = |p: &Player| unsafe { infinity_scores_ask(&p.inf, c"best".as_ptr(), ALL, 1, 5) };
-    assert_eq!((report(&p, "best", None, &[(0, 5, 0)]), ask(&p)), (code::REFUSED, code::REFUSED));
-    assert!(p.log.lock().unwrap().iter().any(|l| l.contains("no records server")));
-    // It says where it plays, and that server has boards.
-    assert_eq!(p.inf.playing_on(Some(&network().records)), code::OK);
+    let best = |p: &mut Player| rows(p, "best", ALL, 5).0.into_iter().find(|r| r.4).map(|r| r.2);
+    // Nobody named one: Beholder's list does.
     assert_eq!(report(&p, "best", None, &[(0, 5, 0)]), code::WAIT);
     counted(&mut p, "best", code::OK);
-    assert!(rows(&mut p, "best", ALL, 5).0.iter().any(|r| r.1 == "Player-4" && r.4));
+    assert_eq!(best(&mut p), Some(5));
+    // It says where it plays, and that server has boards of its own: here, none that answers.
+    assert_eq!(p.inf.playing_on(Some("http://127.0.0.1:9")), code::OK);
+    assert_eq!(unsafe { infinity_scores_ask(&p.inf, c"best".as_ptr(), ALL, 1, 5) }, code::WAIT);
+    let away = |t: &Told| matches!(t, Told::Scores(Heard::Rows { error: code::OFFLINE, .. }));
+    p.until("no answer", |p| p.told.iter().any(away));
+    p.told.retain(|t| !away(t));
     assert_eq!(p.inf.playing_on(None), code::OK);
-    assert_eq!(ask(&p), code::REFUSED);
+    assert_eq!(best(&mut p), Some(5));
 }

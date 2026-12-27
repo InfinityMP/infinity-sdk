@@ -105,7 +105,7 @@ pub enum Which {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
-    /// The address of the server that has the board.
+    /// The address of the server that has the board. Empty: the one that Beholder's list names, when it is asked.
     pub at: String,
     pub board: String,
     pub which: Which,
@@ -115,7 +115,7 @@ pub struct Ask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
-    /// The address of the server that has the board.
+    /// The address of the server that has the board. Empty: the one that Beholder's list names, when it is asked.
     pub at: String,
     pub board: String,
     /// The match, by a text only its players know.
@@ -275,6 +275,7 @@ fn words(t: &Trouble) -> String {
         Trouble::Refused { code, .. } => match code.as_str() {
             "NO_BOARD" => "There is no such leaderboard.".into(),
             "PERIOD" => "This leaderboard isn't kept for that time.".into(),
+            "NO_RECORDS" => "This game has no leaderboards yet.".into(),
             "SERVER_ONLY" => "Only the game's servers report here.".into(),
             _ => t.words(),
         },

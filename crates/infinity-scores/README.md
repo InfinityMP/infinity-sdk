@@ -22,8 +22,9 @@ The first time, that leaves two files in `/etc/infinity-scores` to fill in: `set
 `boards.toml`, with the game's boards. Run it again to start the service. An update is the same command with the new
 program; one that does not come up is taken back for the one before it.
 
-Write the same address on the page of your game's app, as its records server, or players get no pass for it. And give it to
-the game: `records` in `InfinityConfig`, and in `InfinityServerConfig` when servers report. One service is for one game.
+Write the same address on the page of your game's app, as its records server, or players get no pass for it. The
+game finds it by that page, once the app is public. Your servers get it as `records` in `InfinityServerConfig`, when they report. One service is for one
+game.
 
 - **Its boards:** change `boards.toml`, try it with `infinity-scores check /etc/infinity-scores/boards.toml`, then
   `systemctl restart infinity-scores`. A board that is taken out keeps its results, and shows them again when it is back.
