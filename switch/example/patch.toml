@@ -3,14 +3,10 @@
 
 name = "Example Game Online"
 version = "0.1.0"               # or version_file = "../VERSION"
-app = "examplegame"             # your app's short name on Infinity
+app = "examplegame"             # your app's short name on Infinity, whose directory has your servers under it
 game_id = "0100000000000000"    # the game's title ID, 16 digits
 slot = 4                        # the patch is exefs/subsdk4: a number that the game itself doesn't use
 files = "content:/"             # what the game calls its own files. The app leaves the player's login among them
-
-# Where players go who chose no other server in the app: its address, exactly as the server announces it. The game's own
-# connections go there too.
-server = "https://play.example.net:7000"
 
 # The game checks its server's certificate with the system. Then this is the authority that signed yours (PEM), and
 # the name in it, if that isn't the server's own.
@@ -23,11 +19,11 @@ authority = "ca.pem"
 #   "seat"   a ticket from a seat server (https://github.com/anarqz/npln-protocol has one)
 sign_in = "pass"
 
-# Which names lead to your server, and which ports. "*" stands for one letter or more, "?" for exactly one. The game gets
+# Which names lead to your server, and which ports. Where it is comes from Infinity's directory. "*" stands for one letter or more, "?" for exactly one. The game gets
 # no answer for any other name, and can't connect anywhere else.
 [[route]]
 names = ["login.example-game.com", "*.lobby.example-game.com"]
-tcp = { 443 = 0, 5000 = 1 }     # the game's port = how far after your server's port its own is: here 7000 and 7001
+tcp = { 443 = 0, 5000 = 1 }     # the game's port = how far after your server's port its own is. Of one at port 7000: 7000 and 7001
 udp = { 5000 = 1 }
 
 # To the game, every [[route]] is another server. This game asks two of them what the player's router does.

@@ -96,7 +96,7 @@ u32 sdk_context_trust(void *context, u64 *id, const char *data, u32 size, int fo
 void sdk_event_create(void *event, int clear_mode, _Bool between) { (void)event, (void)clear_mode, (void)between; }
 void sdk_event_signal(void *event) { (void)event; }
 static const char *server_text;  // server.txt, the only file here
-u32 sdk_file_open(u64 *file, const char *path, int mode) { return *file = 8, mode != 1 || !skip(path, INF_FILES "infinity/server.txt"); }
+u32 sdk_file_open(u64 *file, const char *path, int mode) { return *file = 8, mode != 1 || !server_text || !skip(path, INF_FILES "infinity/server.txt"); }
 u32 sdk_file_read(u64 *got, u64 file, i64 from, void *to, u64 size) {
     for (*got = 0; file == 8 && !from && *got < size && server_text[*got]; ++*got) ((char *)to)[*got] = server_text[*got];
     return 0;
@@ -118,25 +118,35 @@ __declspec(dllexport) const char *play(const char *login_text) {
 }
 __declspec(dllexport) void pass_seconds(int seconds) { for (int i = 0; i < seconds * 10; i++) sdk_sleep(0); }
 
-// The player chose another server and started the game again.
+// The game was closed and opened again, with this in the app's file, or without one (0).
 __declspec(dllexport) void choose(const char *text) {
     server_text = text;
 #if INF_SIGN_IN == BY_SEAT
     if (seat_path[0]) ask(&home, "DELETE", seat_path, seat_key, "");  // (in truth the server gives it up 25 s after the game ended)
-    seat_path[0] = 0, web_close();
+    seat_path[0] = 0;
+#else
+    server_begun = server_wanted = server_asked = 0, server_tries = 0;
 #endif
+    web_close();
+    wanted = playing = (Choice){.port = 0}, home.port = 443, home.known = 0, server = (Endpoint){0, 0};
     take_choice();
 }
 
-// One request that needs no login, on a new connection. Returns the HTTP status; `body` gets the answer.
-__declspec(dllexport) int fetch(int seat_server, const char *path, const char **body) {
+// What the game is told when it looks up a name: an address in digits, "" for nothing. A player is signed in to the app.
+__declspec(dllexport) const char *look_up(const char *name) {
+    static char out[16];
+    login_read = 1;
+    const char *at = resolve(name, out);
+    return at ? at : "";
+}
+__declspec(dllexport) const char *ask_directory(void) { return find_home() ? playing.address : ""; }  // the server's address
+
+// One request that needs no login, on a new connection: to Infinity's Identity service (0), to the server (1) or to the directory (2).
+// Returns the HTTP status; `body` gets the answer.
+__declspec(dllexport) int fetch(int who, const char *path, const char **body) {
     *body = ask_answer;
     web_close();
-#if INF_SIGN_IN == BY_SEAT
-    if (seat_server) return ask(&home, "GET", path, 0, "");
-#endif
-    (void)seat_server;
-    return ask(&identity, "GET", path, 0, "");
+    return ask(who == 1 ? &home : who ? &directory : &identity, "GET", path, 0, "");
 }
 __declspec(dllexport) const char *game_server(u32 *ip, int *port, u32 *size) { return *ip = server.ip, *port = server.port, *size = authority_size, authority; }
 __declspec(dllexport) const char *log_lines(void) { return log_flush(), lines[lines_size] = 0, lines; }

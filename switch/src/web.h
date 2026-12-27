@@ -3,7 +3,12 @@
 #pragma once
 #include "login.h"
 
-typedef struct { int status; u32 size; _Bool close; } WebAnswer;  // `size`: of the body. `close`: the connection can't be used again
+typedef struct {
+    int status;
+    u32 size;             // of the body, once all of it is here
+    _Bool close, pieces;  // the connection can't be used again; the body comes in pieces
+    i64 length;           // of the body, as the server says. -1: it doesn't
+} WebAnswer;
 
 static inline char small(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
 
@@ -47,41 +52,68 @@ static inline i64 join_pieces(const char *s, const char *end, char *to) {
     }
 }
 
-// The answer to a request, as far as it is here: `size` bytes and a zero. `over`: the server has closed the connection.
-// 1: whole, and its body stands at the start of `data`, ending with a zero. 0: more is to come. -1: this is no answer.
-static inline int read_answer(char *data, u32 size, _Bool over, WebAnswer *a) {
+// What comes before the body, as far as it is here. Returns its size, 0: more is to come, -1: this is no answer.
+static inline i64 read_head(const char *data, u32 size, WebAnswer *a) {
     u32 head = 0;
     while (head < size && !skip(data + head, "\r\n\r\n")) head++;
-    if (head >= size) return over ? -1 : 0;
+    if (head >= size) return 0;
     head += 4;
     const char *s = skip(data, "HTTP/1.");
     if (!s || (*s != '0' && *s != '1') || s[1] != ' ') return -1;
-    *a = (WebAnswer){(int)number_of(s + 2), 0, *s == '0'};
+    *a = (WebAnswer){.status = (int)number_of(s + 2), .close = *s == '0', .length = -1};
     if (a->status < 200 || a->status > 599) return -1;
-    i64 length = -1;
-    _Bool pieces = 0;
     for (s = data; s < data + head - 2;) {
         while (*s != '\n') s++;
         const char *v;
         s++;
         if ((v = header_value(s, "content-length:"))) {
             if (*v < '0' || *v > '9') return -1;
-            length = (i64)number_of(v);
-        } else if ((v = header_value(s, "transfer-encoding:"))) pieces = header_says(v, "chunked");
+            a->length = (i64)number_of(v);
+        } else if ((v = header_value(s, "transfer-encoding:"))) a->pieces = header_says(v, "chunked");
         else if ((v = header_value(s, "connection:"))) a->close |= header_says(v, "close");
     }
-    if (a->status == 204 || a->status == 304) length = 0, pieces = 0;
+    if (a->status == 204 || a->status == 304) a->length = 0, a->pieces = 0;
+    return head;
+}
+
+// A body of any length, read as it comes: nothing has to hold all of it. `at`: 0 in a piece's size, 1 behind it, 2 in the piece, 3 behind it.
+typedef struct { _Bool pieces, over; u32 at; u64 left; } WebBody;
+static inline WebBody body_of(const WebAnswer *a) {
+    return (WebBody){.pieces = a->pieces, .over = !a->pieces && !a->length, .left = a->pieces ? 0 : a->length < 0 ? ~0ull : (u64)a->length};
+}
+// Whether the next character of the answer belongs to the body itself. `over` is set with its last one.
+static inline _Bool body_has(WebBody *b, char c) {
+    if (b->over) return 0;
+    if (!b->pieces || b->at == 2) {
+        if (!--b->left) b->over = !b->pieces, b->at = 3;
+        return 1;
+    }
+    const char d = small(c);
+    if (!b->at && d >= '0' && d <= '9') b->left = b->left << 4 | (u64)(d - '0');
+    else if (!b->at && d >= 'a' && d <= 'f') b->left = b->left << 4 | (u64)(d - 'a' + 10);
+    else if (c != '\n') b->at |= 1;
+    else if (b->at == 3) b->at = 0;
+    else b->at = 2, b->over = !b->left;
+    return 0;
+}
+
+// The answer to a request, as far as it is here: `size` bytes and a zero. `over`: the server has closed the connection.
+// 1: whole, and its body stands at the start of `data`, ending with a zero. 0: more is to come. -1: this is no answer.
+static inline int read_answer(char *data, u32 size, _Bool over, WebAnswer *a) {
+    const i64 head = read_head(data, size, a);
+    if (head <= 0) return head || over ? -1 : 0;
+    i64 length = a->length;
     const char *body = data + head;
-    if (pieces) {
+    if (a->pieces) {
         const i64 n = join_pieces(body, data + size, 0);
         if (n < 0) return n == -2 || over ? -1 : 0;
         length = join_pieces(body, data + size, data);
     } else {
         if (length < 0) {
             if (!over) return 0;
-            length = size - head, a->close = 1;
+            length = (i64)size - head, a->close = 1;
         }
-        if ((i64)(size - head) < length) return over ? -1 : 0;
+        if ((i64)size - head < length) return over ? -1 : 0;
         for (i64 i = 0; i < length; i++) data[i] = body[i];
     }
     data[length] = 0;

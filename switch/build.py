@@ -174,16 +174,17 @@ def check(p: config.Patch, data: bytes, folder: str) -> None:
 
 # ---- Tests ----
 
-TEST = {"SERVER_IP": "0xCB007114u", "SERVER_PORT": 44300, "SERVER_NAME": '"built-in.test.invalid"', "SERVER_ADDRESS": '"https://built-in.test.invalid:44300"', "LOG_IP": "0xC0A80115u",
-        "LOG_PORT": 7777, "IDENTITY_NAME": '"id.test.invalid"', "IDENTITY_PORT": 443, "IDENTITY_IP": 1,
+# SERVER_*: the official server in the tests' own directory. The module itself knows none of these four.
+TEST = {"SERVER_IP": "0xCB007114u", "SERVER_PORT": 44300, "SERVER_NAME": '"official.test.invalid"', "SERVER_ADDRESS": '"https://official.test.invalid:44300"', "LOG_IP": "0xC0A80115u",
+        "LOG_PORT": 7777, "IDENTITY_NAME": '"id.test.invalid"', "IDENTITY_PORT": 443, "IDENTITY_IP": 1, "DIRECTORY_NAME": '"list.test.invalid"', "DIRECTORY_PORT": 443, "DIRECTORY_IP": 2,
         "AUTHORITY": '"-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n"'}
 
 
-def test_module(llvm: Path, p: config.Patch, out: Path) -> bool:
-    """tests/module_test.c: the module with this game's settings, on this computer, in a made-up console."""
+def test_module(llvm: Path, p: config.Patch, out: Path, home: tuple[int, int] | None = None) -> bool:
+    """tests/module_test.c: the module with this game's settings, on this computer, in a made-up console. `home`: as made with --home."""
     out.mkdir(parents=True, exist_ok=True)
     values = TEST | {"CERTIFICATE_NAME": json.dumps(p.certificate_name), "TEST_IMAGE": max(b["build_id_at"] for b in p.builds) + 64}
-    (out / "inf_config.h").write_text(config.defines(p, values), encoding="utf-8")
+    (out / "inf_config.h").write_text(config.defines(p, values, home), encoding="utf-8")
     own = p.folder / "game_test.h"
     dll = out / "module_test.dll"
     run(llvm / "clang", *WINDOWS, *([f'-DGAME_TEST="{own.as_posix()}"'] if own.is_file() else []), "-I", out, *INCLUDES, KIT / "tests" / "module_test.c", "-o", dll)
@@ -208,6 +209,7 @@ def test(folder: str | None, out: Path) -> bool:
     good = kit_test.run(llvm, out / "kit")
     for own in (KIT / "example", *sorted((KIT / "tests" / "games").iterdir())):
         good &= test_module(llvm, config.read(own), out / "kit" / own.name)
+    good &= test_module(llvm, config.read(KIT / "example"), out / "kit" / "home", address("192.168.1.20:7000"))
     return good
 
 

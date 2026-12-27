@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// HTTPS from inside the game, straight to Infinity's Identity service and to the server that the player chose. Included by
-// module.c, after the system's functions.
+// HTTPS from inside the game, straight to Infinity's Identity service, to its directory and to the server that the game plays
+// on. Included by module.c, after the system's functions.
 //
 // BearSSL (bearssl/) does the TLS: 1.2 with forward secrecy only. The server must show a certificate for its name from one of the
 // authorities in inf_roots.h (made by tools/roots.py from roots.pem), valid by the console's clock. There is no way
@@ -35,22 +35,24 @@ static void web_close(void) {
 }
 
 // The server's address: asked of the player's router and of public name servers, for those servers' names only. The console's
-// setting is not used. Nobody answers: the address that the server had when this module was built, 0 without one.
+// setting is not used. Nobody answers: the address that Infinity's own two had when this module was built, and for the game's server
+// the one that it had earlier in this run. 0: none is known.
 static u32 web_find(const Site *site) {
     const char *end = site->name;
     while (end[0] && end[1]) end++;
-    if (*end >= '0' && *end <= '9') return site->built_in;  // a number is no name
+    if (*end >= '0' && *end <= '9') return site->known;  // a number is no name
     static u8 question[300], answer[DNS_ROOM];
     u8 random[2] = {0}, own[4], mask[4], router[4] = {0}, dns[4], dns2[4], to[16], from[16];
-    u32 found = 0;
+    u32 found = 0, sent = 0;
     sdk_random(random, sizeof random);
     const u32 asked = dns_question(site->name, (u32)random[0] << 8 | random[1], question, sizeof question);
-    const u32 home = sdk_ip_config(own, mask, router, dns, dns2) ? 0 : (u32)router[0] << 24 | (u32)router[1] << 16 | (u32)router[2] << 8 | router[3];
+    const u32 router_ip = sdk_ip_config(own, mask, router, dns, dns2) ? 0 : (u32)router[0] << 24 | (u32)router[1] << 16 | (u32)router[2] << 8 | router[3];
     const int fd = asked ? sdk_socket(2, 2, 17) : -1;
     for (u32 turn = 0; fd >= 0 && !found && turn < 150; turn++) {  // 3 s
         if (turn % 50 == 0) {  // again every second: a packet can get lost
-            for (u32 i = 0; i < DNS_PUBLIC; i++) make_address(to, (Endpoint){dns_public[i].ip, dns_public[i].port}), sdk_send_to(fd, question, asked, 0, to, sizeof to);
-            if (home) make_address(to, (Endpoint){home, DNS_PORT}), sdk_send_to(fd, question, asked, 0, to, sizeof to);
+            for (u32 i = 0; i < DNS_PUBLIC; i++) make_address(to, (Endpoint){dns_public[i].ip, dns_public[i].port}), sent += sdk_send_to(fd, question, asked, 0, to, sizeof to) > 0;
+            if (router_ip) make_address(to, (Endpoint){router_ip, DNS_PORT}), sent += sdk_send_to(fd, question, asked, 0, to, sizeof to) > 0;
+            if (!sent) break;  // the console isn't online, and the game may be waiting
         }
         u32 from_size = sizeof from;
         const i64 n = sdk_receive_from(fd, answer, sizeof answer, 0x80, from, &from_size);  // MSG_DONTWAIT
@@ -58,8 +60,9 @@ static u32 web_find(const Site *site) {
         else sdk_sleep(WEB_PAUSE);
     }
     if (fd >= 0) sdk_close(fd);
-    LOG(put("web: "), put(site->name), put(" is at "), put_address((Endpoint){found ? found : site->built_in, site->port}), put(found ? "" : site->built_in ? ", as built in" : ": nobody knows it"));
-    return found ? found : site->built_in;
+    LOG(put("web: "), put(site->name), put(" is at "), put_address((Endpoint){found ? found : site->known, site->port}), put(found ? "" : !site->known ? ": nobody knows it" : site == &home ? ", as before" : ", as built in"));
+    if (found && site == &home) home.known = found;
+    return found ? found : site->known;
 }
 
 static int web_connect(Endpoint e) {

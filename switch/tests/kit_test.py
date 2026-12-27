@@ -186,7 +186,9 @@ def run(llvm: Path, out: Path) -> bool:
     module = nso.in_memory(files["exefs/subsdk4"])
     ours = link.Module("the patch", module)
     check(ours.names()[1] == set(asks), "it offers what the game asks for")
-    check(b"play.example.net" in module and b"id.infinitymp.dev" in module and not any(s in module.lower() for s in (b":\\", b"/users/", b"/home/", Path.home().name.lower().encode())), "no path of this computer is in it")
+    check(not any(s in module.lower() for s in (b":\\", b"/users/", b"/home/", Path.home().name.lower().encode())), "no path of this computer is in it")
+    hosts = set(re.findall(rb"(?:[a-z0-9-]+\.)+[a-z]{2,}", module)) - {b"login.example-game.com", b"lobby.example-game.com", b"stun2.example-game.com", b"login.txt", b"server.txt"}
+    check(hosts == {b"id.infinitymp.dev", b"beholder.infinitymp.dev"} and b"/v2/examplegame/listings" in module, f"the only names in it are Infinity's own two: {hosts}")
     g = game.open_game(exefs)
     problems = lambda g: link.problems(g.own, g.sdk, ours, g.order(ours, 4), set(game.PLACES))
     check(problems(g) == [], f"nothing is wrong with it: {problems(g)}")
@@ -232,8 +234,8 @@ def run(llvm: Path, out: Path) -> bool:
                            ('version = "0.1.0"', 'version = "0.01.0"', "zero in front"), ('version = "0.1.0"', 'version = "0.1.0-rc.01"', "zero in front"), ('version = "0.1.0"', 'version = "0.1.0-a..b"', "1.2.0"),
                            ('version = "0.1.0"', f'version = "0.1.0-{"a" * 42}"', "47 characters"), ('version = "0.1.0"', 'version = "0.1.0+1"', "1.2.0"), ("Example Game Online", "a" * 64, "63 bytes"),
                            ("Example Game Online", "\u00e9" * 32, "63 bytes"), ("Example Game Online", "Example ", "a space around it"), ("Example Game Online", "Example \u2605", "plain signs"),
-                           ("Example Game Online", "{Example}", "plain signs"), (f'game_id = "{TITLE}"', f'game_id = "{"0" * 16}"', "aren't all 0"), ("https://play.example.net:7000", "http://play.example.net", "server"),
-                           ("7000", "65535", "server"), ("sign_in = ", "sign_on = ", "sign_on"), ('sign_in = "pass"', 'sign_in = "token"', "game.h"), ('sign_in = "pass"', 'sign_in = "x"', "pass, token or seat"),
+                           ("Example Game Online", "{Example}", "plain signs"), (f'game_id = "{TITLE}"', f'game_id = "{"0" * 16}"', "aren't all 0"), ("slot = 4", 'server = "https://play.example.net"', "No patch names a server"),
+                           ("slot = 4", 'directory = "beholder.example.net"', "directory"), ("slot = 4", 'identity = "http://id.example.net"', "identity"), ("sign_in = ", "sign_on = ", "sign_on"), ('sign_in = "pass"', 'sign_in = "token"', "game.h"), ('sign_in = "pass"', 'sign_in = "x"', "pass, token or seat"),
                            ('sign_in = "pass"', 'sign_in = "seat"', "leave it out"), ('authority = "ca.pem"', "", "needs its authority"), ('authority = "ca.pem"', 'authority = "x.pem"', "authority"),
                            ("udp = { 5000 = 2 }", "udp = { 5000 = 1 }", "tell its answers apart"), ("443 = 0", "443 = 9", "0 to 3"), ("port = 1 ", "port = 3 ", "relay's port"), ('"EXR1"', '"EX"', "four characters"),
                            ('"login.example-game.com"', '"Login.example-game.com"', "small letters")):

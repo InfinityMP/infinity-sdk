@@ -26,7 +26,7 @@ static _Bool contains(const char *text, const char *part) { return times(text, p
 
 // ---- The made-up SDK: it records what reaches it ----
 
-static char asked_name[256], sent_log[32768];
+static char asked_name[256], sent_log[128 * 1024];
 static u32 sent_log_size, trust_calls, trust_result, construct_calls, handshake_result;
 static int socket_type, last_error, connect_calls, event_state;
 static Endpoint reached;
@@ -71,18 +71,41 @@ void sdk_sleep(i64 nanoseconds) {
 }
 
 // The web servers, made up here. network_test.py runs the module against real ones.
-static char web_request[4096], web_answer[8192];
+static char web_request[4096], web_answer[300 * 1024];
 static u32 web_asked, web_told, web_calls, web_opened, web_answered;
 static _Bool web_down, web_gone, seat_lost, seat_full;
 static int seat_busy, seats_taken, seats_kept, signed_in;
-#define BUILT_IN_HOST "built-in.test.invalid:44300"
+#define OFFICIAL_HOST "official.test.invalid:44300"
+// Infinity's directory. The first server calls itself official wherever its owner can write, and the third is a player's own too.
+#define LIST_HEAD "{\"game\":\"" INF_APP "\",\"items\":["
+#define IMPOSTOR "{\"capacity\":9,\"endpoint\":\"https://impostor.test.invalid\",\"meta\":{\"endpoint\":\"https://impostor.test.invalid\",\"official\":true}," \
+                 "\"name\":\"x\\\",\\\"official\\\":true,\\\"y\\\":\\\"\",\"players\":9}"
+#define OFFICIAL "{\"capacity\":50,\"endpoint\":\"" INF_SERVER_ADDRESS "\",\"meta\":{\"rooms\":0},\"name\":\"Infinity Official\",\"official\":true,\"players\":2}"
+#define COMMUNITY "{\"endpoint\":\"https://play.test.invalid:8460\",\"meta\":{},\"name\":\"Community\",\"official\":false,\"players\":0}"
+#define LIST_TAIL "],\"kind\":\"server\"}"
+#define OTHER_OFFICIAL "{\"endpoint\":\"https://second.test.invalid:44300\",\"official\":true,\"players\":2}"
+static const char *listed = LIST_HEAD IMPOSTOR "," OFFICIAL "," COMMUNITY LIST_TAIL, *list_status = "200 OK";
+static _Bool list_down, list_in_pieces;
+static int list_asked;
 static const char *pass_uid = UID, *game_server = "203.0.113.20:44300", *game_authority = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n";
-static const char *seats_host = "\r\nHost: " BUILT_IN_HOST "\r\n", *pass_for = "\r\n\r\n{\"aud\":\"" INF_SERVER_ADDRESS "\"}";
+static const char *seats_host = "\r\nHost: " OFFICIAL_HOST "\r\n", *pass_for = "\r\n\r\n{\"aud\":\"" INF_SERVER_ADDRESS "\"}";
 static _Bool contains(const char *text, const char *part);
 static void answer(const char *status, const char *body) {
     u32 n = 0;
     while (body[n]) n++;
     Text t = text_in(web_answer, sizeof web_answer);
+    if (list_in_pieces && web_site == &directory) {
+        add(&t, "HTTP/1.1 "), add(&t, status), add(&t, "\r\nTransfer-Encoding: chunked\r\n\r\n");
+        for (u32 at = 0, size = 1; at < n; at += size, size = size * 3 % 1777 + 1) {
+            if (size > n - at) size = n - at;
+            add_number(&t, size, 16, 1), add(&t, "\r\n");
+            for (u32 i = 0; i < size; i++) add_char(&t, body[at + i]);
+            add(&t, "\r\n");
+        }
+        add(&t, "0\r\n\r\n");
+        web_answered = t.size;
+        return;
+    }
     add(&t, "HTTP/1.1 "), add(&t, status), add(&t, "\r\nContent-Type: application/json\r\nContent-Length: "), add_number(&t, n, 10, 1);
     add(&t, "\r\n\r\n"), add(&t, body);
     web_answered = t.size;
@@ -90,9 +113,13 @@ static void answer(const char *status, const char *body) {
 static void answer_request(void) {
     static char body[2048], claims[512];
     const char *r = web_request;
-    const _Bool at_seats = web_site != &identity;
+    const _Bool at_seats = web_site == &home;
     Text t = text_in(body, sizeof body);
-    if (!contains(r, at_seats ? seats_host : "\r\nHost: id.test.invalid\r\n")) answer("421 Misdirected Request", "{}");
+    if (web_site == &directory) {
+        list_asked++;
+        CHECK(skip(r, "GET /v2/" INF_APP "/listings HTTP/1.1\r\nHost: list.test.invalid\r\n") && !contains(r, "Authorization") && !contains(r, "TestPlayer") && !contains(r, KEY));
+        answer(list_status, listed);
+    } else if (!contains(r, at_seats ? seats_host : "\r\nHost: id.test.invalid\r\n")) answer("421 Misdirected Request", "{}");
     else if (!at_seats && skip(r, "POST /identity/v1/presence HTTP/1.1\r\n")) {
         if (!contains(r, "\r\n\r\n{\"name\":\"TestPlayer\",\"pin\":\"" KEY "\"}")) { answer("401 Unauthorized", "{\"error\":{\"code\":\"PIN_WRONG\"}}"); return; }
         signed_in++;
@@ -124,12 +151,17 @@ static void answer_request(void) {
 #if INF_SIGN_IN != BY_SEAT
 static u32 found_at;
 static int finds;
-static const char *moved = "";
-static u32 web_find(const Site *site) { return finds++, (same(site->name, "play.test.invalid") || same(site->name, moved)) && found_at ? found_at : site->built_in; }
+static u32 official_at = INF_SERVER_IP;
+static u32 web_find(const Site *site) {
+    CHECK(site == &home);
+    const u32 at = same(site->name, "play.test.invalid") ? found_at : same(site->name, "official.test.invalid") ? official_at : same(site->name, "second.test.invalid") ? 0xCB007160u : 0;
+    if (at) home.known = at;
+    return finds++, home.known;
+}
 #endif
 static void web_close(void) { web_site = 0; }
 static _Bool web_open(const Site *site) {
-    if (web_down) return 0;
+    if (web_down || (list_down && site == &directory)) return 0;
     return web_opened++, web_site = site, web_gone = 0, web_asked = web_answered = web_told = 0, 1;
 }
 static _Bool web_write(const char *text, u32 size) {
@@ -142,7 +174,7 @@ static int web_read(char *to, u32 room) {
     if (web_gone || web_down) return -1;
     if (!web_answered) web_calls++, answer_request();
     u32 n = 0;
-    for (; n < 100 && n < room && web_told < web_answered; n++) to[n] = web_answer[web_told++];
+    for (; n < 1000 && n < room && web_told < web_answered; n++) to[n] = web_answer[web_told++];
     return n ? (int)n : -1;
 }
 static void copy_name(const char *name) {
@@ -429,6 +461,67 @@ static void choices(void) {
     }
 }
 
+static int pick_beside(const char *json, const char *left, const char *current, Choice *c) {
+    static Listing l;
+    list_begin(&l, left, current);
+    while (*json) list_char(&l, *json++);
+    return list_says(&l, c);
+}
+static int pick_server(const char *json, const char *left, Choice *c) { return pick_beside(json, left, "", c); }
+
+// The directory's list, as it is, damaged, and as somebody would write it who wants the players of others.
+static void lists(void) {
+    static char big[70 * 1024];
+    Choice c;
+    const char *const whole = LIST_HEAD IMPOSTOR "," OFFICIAL "," COMMUNITY LIST_TAIL;
+    CHECK(pick_server(whole, "", &c) == LISTED && same(c.address, INF_SERVER_ADDRESS) && same(c.host, "official.test.invalid") && c.port == INF_SERVER_PORT && !c.ip);
+    CHECK(pick_server(whole, "https://play.test.invalid:8460", &c) == LISTED && same(c.host, "play.test.invalid") && c.port == 8460);
+    CHECK(pick_server(whole, "https://impostor.test.invalid", &c) == LISTED && same(c.host, "impostor.test.invalid"));  // a player may pick anybody's
+    static const char *const others[] = {"https://play.test.invalid", "https://play.test.invalid:84600", "https://PLAY.test.invalid:8460", "http://play.test.invalid:8460", "x", "https://"};
+    for (u32 i = 0; i < sizeof others / sizeof *others; i++) CHECK(pick_server(whole, others[i], &c) == LISTED && same(c.address, INF_SERVER_ADDRESS));
+    CHECK(pick_server(LIST_HEAD IMPOSTOR "," COMMUNITY LIST_TAIL, "", &c) == LISTED_NONE && pick_server(LIST_HEAD IMPOSTOR LIST_TAIL, "https://play.test.invalid:8460", &c) == LISTED_NONE);
+    CHECK(pick_server(LIST_HEAD LIST_TAIL, "", &c) == LISTED_NONE && pick_server(LIST_HEAD LIST_TAIL, "https://play.test.invalid:8460", &c) == LISTED_NONE);
+    // Broken off anywhere, only what is there counts, and never that something isn't.
+    u32 size = 0;
+    while (whole[size]) size++;
+    for (u32 cut = 0; cut < size; cut++) {
+        memcpy(big, whole, cut), big[cut] = 0;
+        const int plain = pick_server(big, "", &c);
+        CHECK(plain == (cut < sizeof LIST_HEAD IMPOSTOR "," OFFICIAL - 1 ? LISTED_UNSURE : LISTED) && (plain != LISTED || same(c.address, INF_SERVER_ADDRESS)));
+        const int picked = pick_server(big, "https://play.test.invalid:8460", &c);
+        CHECK(picked == (cut < sizeof LIST_HEAD IMPOSTOR "," OFFICIAL "," COMMUNITY - 1 ? LISTED_UNSURE : LISTED) && (picked != LISTED || same(c.host, "play.test.invalid")));
+        CHECK(pick_server(big, "https://gone.test.invalid", &c) == (cut < size - sizeof LIST_TAIL + 2 ? LISTED_UNSURE : LISTED));
+    }
+    CHECK(pick_beside(LIST_HEAD OTHER_OFFICIAL ",", "", INF_SERVER_ADDRESS, &c) == LISTED_UNSURE && pick_beside(LIST_HEAD OFFICIAL ",", "", INF_SERVER_ADDRESS, &c) == LISTED);
+    // The game stays where it is while that one is official, whoever has more players now. It isn't kept on anybody else's.
+    CHECK(pick_beside(LIST_HEAD OTHER_OFFICIAL "," OFFICIAL LIST_TAIL, "", INF_SERVER_ADDRESS, &c) == LISTED && same(c.address, INF_SERVER_ADDRESS));
+    CHECK(pick_beside(LIST_HEAD OTHER_OFFICIAL "," OFFICIAL LIST_TAIL, "", "", &c) == LISTED && same(c.host, "second.test.invalid"));
+    CHECK(pick_beside(whole, "", "https://play.test.invalid:8460", &c) == LISTED && same(c.address, INF_SERVER_ADDRESS));
+    CHECK(pick_beside(whole, "https://play.test.invalid:8460", INF_SERVER_ADDRESS, &c) == LISTED && same(c.host, "play.test.invalid"));
+    static const char *const no_lists[] = {"", "{}", "[]", "null", "{\"items\":{}}", "{\"items\":\"x\"}", "{\"x\":[" OFFICIAL "]}", "{\"x\":{\"items\":[" OFFICIAL "]}}", "<html>", "{\"itemsx\":[" OFFICIAL "]}", "{\"x\":\"items\\\":[\"}", "]}]}"};
+    for (u32 i = 0; i < sizeof no_lists / sizeof *no_lists; i++) CHECK(pick_server(no_lists[i], "", &c) == LISTED_UNSURE);
+    // Entries that are no servers, or lead into the player's own home, are passed over.
+    static const char *const passed_over[] = {"{}", "{\"official\":true}", "{\"endpoint\":7,\"official\":true}", "{\"endpoint\":\"\",\"official\":true}", "{\"endpoint\":\"https://a\\\"b\",\"official\":true}",
+        "{\"endpoint\":\"https://192.168.1.20\",\"official\":true}", "{\"endpoint\":\"https://127.0.0.1:1\",\"official\":true}", "{\"endpoint\":\"https://a.example/x\",\"official\":true}",
+        "{\"official\":\"true\",\"endpoint\":\"https://a.example\"}", "{\"x\":[{\"official\":true}],\"endpoint\":\"https://a.example\"}", "{\"OFFICIAL\":true,\"endpoint\":\"https://a.example\"}"};
+    for (u32 i = 0; i < sizeof passed_over / sizeof *passed_over; i++) {
+        Text t = text_in(big, sizeof big);
+        add(&t, "{ \"items\" : [ "), add(&t, passed_over[i]), add(&t, " ,\n"), add(&t, OFFICIAL), add(&t, " ] }");
+        CHECK(pick_server(big, "", &c) == LISTED && same(c.address, INF_SERVER_ADDRESS));
+        CHECK(pick_server(big, "https://192.168.1.20", &c) == LISTED && same(c.address, INF_SERVER_ADDRESS));
+    }
+    CHECK(pick_server("{\"items\":[{\"official\":true,\"endpoint\":\"https://203.0.113.9:7000\"}]}", "", &c) == LISTED && c.ip == 0xCB007109u && c.port == 7000);
+    // One entry larger than its room is passed over, and the next one read as ever.
+    for (u32 length = 8000; length < 8400; length++) {
+        Text t = text_in(big, sizeof big);
+        add(&t, LIST_HEAD "{\"endpoint\":\"https://long.test.invalid\",\"official\":true,\"name\":\"");
+        for (u32 i = 0; i < length; i++) add_char(&t, 'a');
+        add(&t, "\"}," OFFICIAL LIST_TAIL);
+        const _Bool fits = length + sizeof "{\"endpoint\":\"https://long.test.invalid\",\"official\":true,\"name\":\"\"}" - 1 < sizeof ((Listing *)0)->entry;
+        CHECK(pick_server(big, "", &c) == LISTED && same(c.host, fits ? "long.test.invalid" : "official.test.invalid"));
+    }
+}
+
 // Asks as the game does. Returns whether it got a token.
 static char got_token[sizeof pass_token];
 static _Bool ask_token(void) {
@@ -462,6 +555,13 @@ static void answers(void) {
             kept[cut] = 0;
             CHECK(!read_answer(kept, cut, 0, &a) && read_answer(kept, cut, 1, &a) == -1);
         }
+        // The same, read as it comes.
+        char body[32] = "";
+        const i64 head = read_head(d, size, &a);
+        WebBody b = body_of(&a);
+        u32 n = 0;
+        for (u32 at = (u32)head; at < size; at++) if (body_has(&b, d[at])) body[n++] = d[at];
+        CHECK(head > 0 && b.over && same(body, whole[i].body) && !body_has(&b, 'x'));
         CHECK(read_answer(d, size, 0, &a) == 1 && a.status == whole[i].status && a.close == whole[i].close && same(d, whole[i].body));
     }
     static const char *const broken[] = {"HTTP/2 200\r\n\r\n", "SSH-2.0-x\r\n\r\n", "HTTP/1.1 999 x\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
@@ -504,6 +604,93 @@ static void lookups(void) {
     }
 }
 
+// The game was closed and opened again, with this server in the app's file ("" for none).
+static void choose(const char *address) {
+    static char text[400];
+    Text t = text_in(text, sizeof text);
+    add(&t, "v=1\naddress="), add(&t, address), add(&t, "\nname=Chosen\n#end\n");
+    server_file = address[0] ? text : 0;
+    login_read = 0, wanted = playing = (Choice){.port = 0}, home.port = 443, home.known = 0, web_site = 0, list_asked = 0;
+    server = (Endpoint){0, 0};
+#if INF_SIGN_IN == BY_SEAT
+    seat_path[0] = 0;
+#else
+    finds = 0, server_begun = server_wanted = server_asked = 0, server_tries = 0;
+#endif
+}
+
+// What a game does before it signs in.
+static void first_lookups(void) {
+    void *out;
+    u8 a[16];
+#if INF_SIGN_IN == BY_SEAT
+    CHECK(inf_address_info(lead_name, 0, 0, &out) == 4 && !thread_runs && !web_calls);  // such a game signs in first
+    make_address(a, lead);
+    socket_type = 1;
+    CHECK(inf_connect(5, a, 16) == -1);
+#else
+    #define LOOK_UP (inf_address_info(lead_name, 0, 0, &out))
+    #define LEAD (make_address(a, (Endpoint){name_address((Endpoint){INF_SERVER_IP, INF_SERVER_PORT}, name_rule(lead_name)), lead.port}), a)  // (the rules may give the server's real address)
+    const _Bool always = name_address((Endpoint){0, 0}, name_rule(lead_name)) != 0;  // the game gets the same address whatever the server's own is
+    // Nobody can be reached. The game gets its answer, waits for that only once, and its packets for the server go nowhere.
+    web_down = 1;
+    const int sent = sent_calls, connected = connect_calls;
+    CHECK(LOOK_UP == (always ? 0 : 4) && thread_runs && server_asked && !server.ip && slept < 1000);
+    const u32 tries = server_tries;
+    CHECK(tries && LOOK_UP == (always ? 0 : 4) && server_tries == tries);
+    socket_type = 1;
+    CHECK(inf_connect(5, LEAD, 16) == -1 && connect_calls == connected);
+    #if !INF_OWN_RULES
+    for (const RoutePort *r = route_udp; r->port; r++) {
+        make_address(a, (Endpoint){ROUTE_INSIDE + r->route, r->port});
+        CHECK(inf_send_to(5, "hello", 5, 0, a, 16) == 5 && sent_calls == sent);
+        socket_type = 2;
+        CHECK(inf_connect(5, a, 16) == -1 && connect_calls == connected);
+    }
+    #endif
+    web_down = 0;
+    // The console wasn't online yet. It is now, and without another lookup the server is known.
+    for (int i = 0; i < 101; i++) sdk_sleep(0);
+    CHECK(server.ip == INF_SERVER_IP && list_asked == 1 && !LOOK_UP && list_asked == 1);
+    for (int i = 0; i < 1000; i++) sdk_sleep(0);
+    CHECK(list_asked == 1);
+    web_down = 1, choose("");  // never online: it gives up
+    CHECK(LOOK_UP == (always ? 0 : 4));
+    for (int i = 0; i < 1000; i++) sdk_sleep(0);
+    CHECK(!server_tries);
+    web_down = 0;
+    for (int i = 0; i < 1000; i++) sdk_sleep(0);
+    CHECK(!list_asked && !server.ip);
+    // A server that never answers holds the game up for 20 seconds, once.
+    choose(""), server_begun = 1, thread_steps = 1, slept = 0;
+    CHECK(LOOK_UP == (always ? 0 : 4) && slept == 20000 && LOOK_UP == (always ? 0 : 4) && slept == 20000);
+    thread_steps = 0;
+    // As it should be: the first lookup asks the directory, and the game can go to the server before it has signed in.
+    choose(""), official_at = 0xCB007157u;
+    CHECK(!LOOK_UP && list_asked == 1 && finds == 1 && server.ip == 0xCB007157u && server.port == INF_SERVER_PORT && pass_state == PASS_NONE && !signed_in);
+    CHECK(!LOOK_UP && list_asked == 1 && finds == 1);
+    if (lead.port) CHECK((socket_type = 1, !inf_connect(5, (make_address(a, (Endpoint){name_address(server, name_rule(lead_name)), lead.port}), a), 16)) && reached.ip == 0xCB007157u);
+    // An address in digits, left by the app, isn't gone to either before the directory has said that it is still listed.
+    choose("https://203.0.113.9:7000");
+    Nickname name;
+    CHECK(!inf_nickname(&name, 0) && home.port == 7000 && !server.ip && !list_asked);
+    CHECK(!LOOK_UP && list_asked == 1 && server.ip == 0xCB007157u);
+    official_at = INF_SERVER_IP, choose("");
+#endif
+}
+
+// A build made with --home: that server and no other, whatever the directory and the app say.
+static void at_home(void) {
+    u8 a[16];
+    void *out;
+    login_file = LOGIN, server_file = "v=1\naddress=https://play.test.invalid:8460\n#end\n";
+    pass_for = "\r\n\r\n{\"aud\":\"" INF_HOME_ADDRESS "\"}";
+    CHECK(!inf_address_info(lead_name, 0, 0, &out) && !thread_runs);
+    make_address(a, (Endpoint){name_address(server, name_rule(lead_name)), lead.port}), socket_type = 1;
+    CHECK(!inf_connect(5, a, 16) && reached.ip == INF_HOME_IP);
+    CHECK(ask_token() && ask_token() && !list_asked && server.ip == INF_HOME_IP && server.port == INF_HOME_PORT);
+}
+
 static void account(void) {
     Nickname name;
     _Bool yes = 1;
@@ -512,6 +699,8 @@ static void account(void) {
     // Nobody is signed in to the app.
     CHECK(!inf_nickname(&name, 0) && same(name.text, "Not signed in") && !inf_available(&yes, 0) && !yes);
     CHECK(inf_ensure(0) == CANCELLED && inf_account_id(&id, 0) == CANCELLED && !id && inf_token_start(0, 0) == CANCELLED && !thread_runs);
+    copy_name(""), inf_host_by_name(lead_name);
+    CHECK(!thread_runs && !slept);  // and nobody is asked, or waited for
     login_file = "v=1\nname=TestPlayer\n";
     CHECK(inf_ensure(0) == CANCELLED);
     login_file = LOGIN;
@@ -519,6 +708,7 @@ static void account(void) {
     CHECK(!inf_available(&yes, 0) && yes && !inf_ensure(0) && !inf_account_id(&id, 0) && id == account_number(UID) && files_closed == 2);
     CHECK(!web_calls);
 
+    first_lookups();
     web_down = 1;
     CHECK(!ask_token());
     web_down = 0, pass_uid = "fedcba98765432100123456789abcdef";  // the name is another account's by now
@@ -586,65 +776,127 @@ static void account(void) {
     CHECK(!inf_token(&size, small, 1, 0) && size == 0 && !small[0]);
 }
 
-// The player chose a server in the app. The game reads that once, with the login.
-static void choose(const char *address) {
-    static char text[400];
-    Text t = text_in(text, sizeof text);
-    add(&t, "v=1\naddress="), add(&t, address), add(&t, "\nname=Chosen\n#end\n");
-    server_file = address[0] ? text : 0;
-    login_read = 0;
-    home = (Site){INF_SERVER_NAME, INF_SERVER_PORT, INF_SERVER_IP};
-#if INF_SIGN_IN == BY_SEAT
-    seat_path[0] = 0, web_site = 0;
-#else
-    server = (Endpoint){INF_SERVER_IP, INF_SERVER_PORT}, finds = 0;
-#endif
-    home_address = INF_SERVER_ADDRESS;
-}
+#define AT_OFFICIAL (same(playing.address, INF_SERVER_ADDRESS) && same(home.name, "official.test.invalid") && home.port == INF_SERVER_PORT && server.ip == INF_SERVER_IP && server.port == INF_SERVER_PORT)
+#define AT_PLAY (same(playing.address, "https://play.test.invalid:8460") && same(home.name, "play.test.invalid") && home.port == 8460)
+static void to_official(void) { seats_host = "\r\nHost: " OFFICIAL_HOST "\r\n", pass_for = "\r\n\r\n{\"aud\":\"" INF_SERVER_ADDRESS "\"}"; }
+static void to_play(void) { seats_host = "\r\nHost: play.test.invalid:8460\r\n", pass_for = "\r\n\r\n{\"aud\":\"https://play.test.invalid:8460\"}"; }
+
+// Where the game goes: what the app left, what the directory says, and neither.
 static void chosen_server(void) {
-    choose("https://play.test.invalid:8460");
-#if INF_SIGN_IN == BY_SEAT
-    CHECK(!ask_token());  // (the made-up provider gives no pass for that name)
-    login_read = 0, seats_host = "\r\nHost: play.test.invalid:8460\r\n", pass_for = "\r\n\r\n{\"aud\":\"https://play.test.invalid:8460\"}";
-    int taken = seats_taken;
-    CHECK(ask_token() && seats_taken == taken + 1 && same(home.name, "play.test.invalid") && home.port == 8460 && !home.built_in);
-    choose("http://play.test.invalid"), seats_host = "\r\nHost: play.test.invalid:80\r\n", pass_for = "\r\n\r\n{\"aud\":\"http://play.test.invalid\"}";
-    CHECK(ask_token() && home.port == 80);
-    choose("https://192.168.1.20");
-    CHECK(have_login() && home.port == 443 && !home.built_in);  // at home: nobody is reached
-    choose("https://203.0.113.9");
-    CHECK(have_login() && home.built_in == 0xCB007109u);
-    seats_host = "\r\nHost: " BUILT_IN_HOST "\r\n", pass_for = "\r\n\r\n{\"aud\":\"" INF_SERVER_ADDRESS "\"}";
-    choose(INF_SERVER_ADDRESS);
-    CHECK(ask_token() && home.built_in == INF_SERVER_IP && home.port == INF_SERVER_PORT);  // the same one, so its address is known
-#else
-    u8 a[16];
-    void *out;
-    CHECK(!ask_token() && finds == 1 && !server.ip);  // nobody knows where it is, and the game is let nowhere else
-    #define LEAD (make_address(a, (Endpoint){name_address(server, name_rule(lead_name)), lead.port}), a)  // (the rules may give the server's real address)
-    socket_type = 1;
-    CHECK(inf_address_info(lead_name, 0, 0, &out) == 4 && inf_connect(5, LEAD, 16) == -1);
-    found_at = 0xCB007155u;
-    CHECK(!ask_token());  // (the made-up provider gives no pass for that name)
-    pass_for = "\r\n\r\n{\"aud\":\"https://play.test.invalid:8460\"}";
-    CHECK(ask_token() && server.ip == 0xCB007155u && server.port == 8460);
-    CHECK(!inf_address_info(lead_name, 0, 0, &out) && (!lead.port || (!inf_connect(5, LEAD, 16) && reached.ip == 0xCB007155u && reached.port >= 8460 && reached.port <= 8463)));
-    choose("https://192.168.1.20:8460");
-    CHECK(have_login() && !server.ip && !ask_token());  // never into the player's own home
-    pass_for = "\r\n\r\n{\"aud\":\"" INF_SERVER_ADDRESS "\"}";
-    choose(INF_SERVER_ADDRESS);
-    CHECK(have_login() && server.ip == INF_SERVER_IP && server.port == INF_SERVER_PORT && ask_token() && finds == 1);  // the same one, so its address is known
-#endif
-    choose(""), server_file = "v=1\naddress=https://play.test.invalid:8460\n";  // cut off
-    CHECK(ask_token() && same(home_address, INF_SERVER_ADDRESS));
-    choose("");
-    CHECK(ask_token() && same(home_address, INF_SERVER_ADDRESS) && server.ip == INF_SERVER_IP && server.port == INF_SERVER_PORT);
+    static char large[250 * 1024];
+    const char *const all = listed, *const alone = LIST_HEAD COMMUNITY LIST_TAIL, *const without = LIST_HEAD IMPOSTOR "," OFFICIAL LIST_TAIL, *const nobody = LIST_HEAD IMPOSTOR LIST_TAIL;
 #if INF_SIGN_IN != BY_SEAT
-    choose(""), moved = INF_SERVER_NAME, found_at = 0xCB007156u;  // the server that is built in lives elsewhere by now
-    CHECK(ask_token() && finds == 1 && server.ip == 0xCB007156u && server.port == INF_SERVER_PORT && same(home_address, INF_SERVER_ADDRESS));
-    moved = "", found_at = 0, choose("");
-    CHECK(ask_token() && server.ip == INF_SERVER_IP);
+    found_at = 0xCB007155u;
 #endif
+    // The app left none, or something damaged: an official one of the list.
+    to_official(), choose("");
+    CHECK(ask_token() && AT_OFFICIAL && list_asked == 1);
+    choose(""), server_file = "v=1\naddress=https://play.test.invalid:8460\n";  // cut off
+    CHECK(ask_token() && AT_OFFICIAL);
+    // The one that the player picked, while it is listed. Nobody else gets the pass.
+    choose("https://play.test.invalid:8460");
+    CHECK(!ask_token() && AT_PLAY && list_asked);  // (the made-up provider gives a pass for the official one only)
+    to_play(), choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_PLAY && list_asked == 1);
+#if INF_SIGN_IN != BY_SEAT
+    CHECK(server.ip == 0xCB007155u && server.port == 8460 && finds == 1);
+#endif
+    // It isn't listed any more: the official one. And back, once it is.
+    to_official(), listed = without, choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_OFFICIAL && same(wanted.address, "https://play.test.invalid:8460"));
+#if INF_SIGN_IN == BY_SEAT
+    seat_lost = 1;
+#endif
+    to_play(), listed = all;
+    CHECK(ask_token() && AT_PLAY);
+    // No answer from the directory: the last one that it gave, to the app or to the game.
+    list_down = 1, choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_PLAY && !list_asked);
+    choose("");
+    CHECK(!ask_token() && !playing.address[0] && !server.ip);  // it never gave one
+    list_down = 0, to_official();
+    CHECK(ask_token() && AT_OFFICIAL);
+#if INF_SIGN_IN == BY_SEAT
+    seat_lost = 1;
+#endif
+    list_down = 1;
+    CHECK(ask_token() && AT_OFFICIAL);
+    list_down = 0, listed = "<html>no list</html>", to_play(), choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_PLAY);
+    listed = nobody, list_status = "503 Service Unavailable", choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_PLAY);  // it can't say at the moment
+    list_status = "404 Not Found", choose("https://play.test.invalid:8460");
+    CHECK(!ask_token() && !playing.address[0] && !server.ip);  // it has no such game any more
+    list_status = "200 OK";
+    // A whole list without either: nowhere, whatever the app left. One that calls itself official is none.
+    listed = nobody, choose("https://play.test.invalid:8460");
+    CHECK(!ask_token());
+    choose("");
+    CHECK(!ask_token() && !playing.address[0] && !server.ip);
+    // Also when the game was on one already. And no answer after that doesn't bring it back.
+    listed = all, choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_PLAY);
+#if INF_SIGN_IN == BY_SEAT
+    seat_lost = 1;
+#endif
+    listed = nobody;
+    const Endpoint before = server;
+    CHECK(before.ip && !ask_token() && !playing.address[0]);
+    list_down = 1;
+    CHECK(!ask_token() && server.ip == before.ip && server.port == before.port);  // a game that goes on isn't cut off
+    list_down = 0, listed = all;
+    CHECK(ask_token() && AT_PLAY);
+    // Only the player's own choice leads to one that isn't official.
+    listed = alone, choose("");
+    CHECK(!ask_token() && !playing.address[0]);
+    choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_PLAY);
+    // Hundreds that say they are full don't hide the one that comes after them, in one piece or in many.
+    Text t = text_in(large, sizeof large);
+    add(&t, LIST_HEAD IMPOSTOR);
+    while (t.size < 200 * 1024) add(&t, "," IMPOSTOR);
+    add(&t, "," OFFICIAL "," COMMUNITY LIST_TAIL), listed = large;
+    CHECK(!t.full);
+    for (int i = 0; i < 2; i++) {
+        list_in_pieces = i;
+        to_play(), choose("https://play.test.invalid:8460");
+        CHECK(ask_token() && AT_PLAY && list_asked == 1);
+        to_official(), choose("");
+        CHECK(ask_token() && AT_OFFICIAL && list_asked == 1);
+        choose("https://gone.test.invalid");
+        CHECK(ask_token() && AT_OFFICIAL && list_asked == 1);
+    }
+    list_in_pieces = 0;
+    // Never into the player's own home, whoever says so.
+    listed = LIST_HEAD "{\"endpoint\":\"https://192.168.1.20:8460\",\"official\":true}" LIST_TAIL, choose("https://192.168.1.20:8460");
+    CHECK(!ask_token() && !server.ip && !home.known);
+    list_down = 1, choose("https://192.168.1.20:8460");
+    CHECK(!ask_token() && !server.ip && !home.known && home.port == 8460);
+    list_down = 0;
+    // An address in digits needs no name lookup, and http has its own port.
+    listed = LIST_HEAD "{\"endpoint\":\"http://203.0.113.9\"}" LIST_TAIL, choose("http://203.0.113.9");
+    seats_host = "\r\nHost: 203.0.113.9:80\r\n", pass_for = "\r\n\r\n{\"aud\":\"http://203.0.113.9\"}";
+    CHECK(ask_token() && home.known == 0xCB007109u && home.port == 80);
+    listed = all, to_official(), choose("");
+#if INF_SIGN_IN != BY_SEAT
+    official_at = 0;
+    CHECK(!ask_token() && !server.ip);  // nobody knows where it is
+    official_at = 0xCB007156u;  // it has moved
+    CHECK(ask_token() && server.ip == 0xCB007156u && server.port == INF_SERVER_PORT);
+    official_at = 0;
+    CHECK(ask_token() && server.ip == 0xCB007156u);  // no name server answers now: it is where it was in this run
+    // Another official one, which nobody finds: the game doesn't stay on the first, which isn't listed any more.
+    listed = LIST_HEAD "{\"endpoint\":\"https://third.test.invalid\",\"official\":true}" LIST_TAIL;
+    CHECK(!ask_token() && !server.ip && same(home.name, "third.test.invalid"));
+    listed = all, official_at = 0xCB007156u;
+    CHECK(ask_token() && server.ip == 0xCB007156u);
+    // Signing in fails while a lookup still waits for the server: that one goes on at once.
+    choose(""), web_down = 1, server_begun = 1;
+    CHECK(!ask_token() && server_asked);
+    web_down = 0;
+    official_at = INF_SERVER_IP;
+#endif
+    CHECK(ask_token() && AT_OFFICIAL);
 }
 
 static void others(void) {
@@ -765,7 +1017,7 @@ static void tls(void) {
     CHECK(!inf_tls_create(connection, &context) && trust_calls == 3);  // imported again: the ID may be a new context
     trust_result = 5;
     CHECK(!inf_tls_create(connection, &context) && inf_tls_create(connection, &other) == 5);
-    CHECK(!inf_tls_host(connection, "203.0.113.20", 12) && same(asked_name, INF_CERTIFICATE_NAME[0] ? INF_CERTIFICATE_NAME : "built-in.test.invalid"));
+    CHECK(!inf_tls_host(connection, "203.0.113.20", 12) && same(asked_name, INF_CERTIFICATE_NAME[0] ? INF_CERTIFICATE_NAME : "official.test.invalid"));
     handshake_result = 0x1987B;
     CHECK(inf_tls_handshake(connection, &size, &count) == 0x1987B && size == 1200 && count == 2);
     handshake_result = 0;
@@ -781,8 +1033,9 @@ static void logs(void) {
     CHECK(!contains(sent_log, "0x1987b") && !contains(sent_log, "SECRET") && !contains(sent_log, "d.0123") && !contains(sent_log, "nplnid1") && !contains(sent_log, "abc123"));
     CHECK(times(sent_log, " udp: to 10.0.0.9:50001, 5 bytes\n") == 1 && times(sent_log, " udp: to 10.0.0.9:50001 failed\n") == 1);
     CHECK(contains(sent_log, " udp: to 10.0.0.8:1, 5 bytes\n") && times(sent_log, " udp: ") == 48);
-    CHECK(contains(sent_log, "server: no choice, 0x202, so it is the one built in\n") && contains(sent_log, "server: the choice is damaged, so it is the one built in\n") &&
-          contains(sent_log, "server: https://play.test.invalid:8460, as chosen in the app\n"));
+    CHECK(contains(sent_log, "server: the app left none, 0x202\n") && contains(sent_log, "server: what the app left is damaged\n") && contains(sent_log, "server: https://play.test.invalid:8460, as the app left it\n"));
+    CHECK(contains(sent_log, "server: " INF_SERVER_ADDRESS ", as the directory says\n") && contains(sent_log, "server: the directory has none for this game\n") &&
+          contains(sent_log, "server: no answer from the directory, and none is known\n") && !contains(sent_log, "impostor"));
     CHECK(contains(sent_log, "name: n.app.nintendo.net -> refused\n") && contains(sent_log, "name: 10.0.0.7 -> as is\n") && contains(sent_log, " -> server 1\n"));
 #if INF_RELAY
     CHECK(times(sent_log, "relay: no answer from 203.0.113.9:3074, through the server from now on\n") == 1);
@@ -795,13 +1048,18 @@ static void logs(void) {
 __declspec(dllexport) const char *run_tests(int *failed) {
     find_lead();
     _init();
+    if (INF_HOME) {
+        network_up = log_settled = active = 1;
+        at_home();
+        return report[report_size] = 0, *failed = failures, report;
+    }
     another_build(), game();
     CHECK(log_socket == 99 && log_size && !sent_log_size);  // sent, lost, and kept
     network_up = 1;
     log_flush();
     CHECK(log_size && sent_log_size == log_size);
     log_settled = 1, active = 1;
-    login_files(), choices(), answers(), lookups(), account(), chosen_server(), names(), sockets(), game_tests(), others(), relays(), tls(), logs();
+    login_files(), choices(), lists(), answers(), lookups(), account(), chosen_server(), names(), sockets(), game_tests(), others(), relays(), tls(), logs();
     report[report_size] = 0;
     *failed = failures;
     return report;

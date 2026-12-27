@@ -13,14 +13,14 @@ from pathlib import Path
 
 import game
 
-INFINITY = "https://id.infinitymp.dev"
+INFINITY, DIRECTORY = "https://id.infinitymp.dev", "https://beholder.infinitymp.dev"
 SIGN_IN = {"pass": 0, "token": 1, "seat": 2}  # as in module.c
 # What the Infinity app and Infinity's site take in patch.json. A pre-release's numbers have no zero in front either.
 NAME = r"[ !#-\[\]-z|~\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u017f\u2013\u2014\u2019\u2122\u00ae]+"
 NUMBER, WORD = r"(0|[1-9]\d{0,8})", r"(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}(-{WORD}(\.{WORD})*)?"
-KEYS = {"name": str, "version": str, "version_file": str, "app": str, "game_id": str, "slot": int, "files": str, "server": str, "authority": str, "certificate_name": str,
-        "sign_in": str, "identity": str, "licence": str, "source": str, "out": str, "route": list, "relay": dict}
+KEYS = {"name": str, "version": str, "version_file": str, "app": str, "game_id": str, "slot": int, "files": str, "authority": str, "certificate_name": str,
+        "sign_in": str, "identity": str, "directory": str, "licence": str, "source": str, "out": str, "route": list, "relay": dict}
 
 
 class Wrong(ValueError):
@@ -42,11 +42,11 @@ class Patch:
     app: str
     game_id: str
     files: str
-    server: str
     builds: list[dict]
     slot: int = 4
     sign_in: str = "pass"
     identity: str = INFINITY
+    directory: str = DIRECTORY
     certificate_name: str = ""
     authority: Path | None = None
     licence: Path | None = None
@@ -88,6 +88,8 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
     except (OSError, ValueError) as e:
         raise Wrong(f"{path}: {e}") from None
     for key, value in t.items():
+        if key == "server":
+            raise Wrong(f"{path}: leave server out. No patch names a server: the game asks Infinity's directory for those of your app")
         if key not in KEYS:
             raise Wrong(f"{path}: there is no setting {key!r}")
         if type(value) is not KEYS[key]:
@@ -112,13 +114,12 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
     p = Patch(folder, need("name", NAME, "what players see: letters, digits and plain signs, without quotes, backslashes and braces"), number,
               need("app", r"[a-z0-9]{3,24}", "your app's short name on Infinity, 3 to 24 of a-z and 0-9"),
               need("game_id", r"(?!0{16})[0-9A-Fa-f]{16}", "the game's title ID, 16 digits that aren't all 0").upper(),
-              need("files", r"[A-Za-z0-9_@-]{1,15}:/", "what the game calls its own files, such as content:/"),
-              need("server", address, "your server's address as it is announced: https://<name>[:<port>]"), game.read_facts(folder / "facts.toml"))
+              need("files", r"[A-Za-z0-9_@-]{1,15}:/", "what the game calls its own files, such as content:/"), game.read_facts(folder / "facts.toml"))
     if p.name != p.name.strip() or len(p.name.encode()) > 63:
         fail("name", "what players see, up to 63 bytes (an accented letter takes two), without a space around it")
     if not 1 <= len(p.versions) <= 8 or not all(re.fullmatch(r"[!-~]([ -~]{0,14}[!-~])?", v) for v in p.versions):
         raise Wrong(f"{folder / 'facts.toml'}: it has the versions {p.versions}. A patch is for 1 to 8 of them, each as the console shows it, of up to 16 characters")
-    p.slot, p.sign_in, p.identity = t.get("slot", 4), t.get("sign_in", "pass"), t.get("identity", INFINITY)
+    p.slot, p.sign_in, p.identity, p.directory = t.get("slot", 4), t.get("sign_in", "pass"), t.get("identity", INFINITY), t.get("directory", DIRECTORY)
     p.source, p.certificate_name = t.get("source", ""), t.get("certificate_name", "")
     p.licence, p.authority = file("licence"), Path(authority) if authority else file("authority")
     p.out = (folder / t["out"]).resolve() if "out" in t else None
@@ -128,10 +129,10 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
         fail("sign_in", "pass, token or seat")
     if not re.fullmatch(address, p.identity):
         fail("identity", "the https:// address of an Identity service")
+    if not re.fullmatch(address, p.directory):
+        fail("directory", "the https:// address of the directory with the game's servers, a Beholder")
     if p.certificate_name and not re.fullmatch(r"[A-Za-z0-9.-]{1,250}", p.certificate_name):
         fail("certificate_name", "a server's name")
-    if urllib.parse.urlsplit(p.server).port not in (None, *range(1, 65533)):
-        fail("server", "an address with a port up to 65532")
 
     for r in t.get("route", []):
         if not isinstance(r, dict) or set(r) - {"names", "tcp", "udp"} or not r.get("names") or not all(isinstance(n, str) and re.fullmatch(r"[a-z0-9_.?*%-]{1,253}", n) for n in r["names"]):
@@ -154,17 +155,16 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
     return p
 
 
-def site(text: str, what: str, look: bool) -> dict[str, object]:
-    """An https:// address, and where it leads today: what the module falls back on when no name server answers it."""
+def site(text: str, what: str) -> dict[str, object]:
+    """One of Infinity's own two addresses, and where it leads today: what the module falls back on when no name server answers it."""
     url = urllib.parse.urlsplit(text)
     ip = ipaddress.IPv4Address(0)
-    if look:
-        try:
-            ip = ipaddress.IPv4Address(socket.getaddrinfo(url.hostname, None, socket.AF_INET)[0][4][0])
-        except OSError:
-            print(f"build: {url.hostname} can't be found today. The module will ask again on the console")
-        if int(ip) and not ip.is_global:
-            raise Wrong(f"{url.hostname} is at {ip} for this computer, which is not on the internet")
+    try:
+        ip = ipaddress.IPv4Address(socket.getaddrinfo(url.hostname, None, socket.AF_INET)[0][4][0])
+    except OSError:
+        print(f"build: {url.hostname} can't be found today. The module will ask again on the console")
+    if int(ip) and not ip.is_global:
+        raise Wrong(f"{url.hostname} is at {ip} for this computer, which is not on the internet")
     return {f"{what}_NAME": json.dumps(url.hostname), f"{what}_PORT": url.port or 443, f"{what}_IP": f"{int(ip):#x}u"}
 
 
@@ -185,12 +185,13 @@ def certificate(p: Patch) -> str:
 
 
 def defines(p: Patch, test: dict[str, object] | None = None, home: tuple[int, int] | None = None, log: tuple[int, int] = (0, 0)) -> str:
-    """inf_config.h. `test`: values of a test, in place of the real addresses. `home`: the server is this one, at home."""
+    """inf_config.h. `test`: values of a test, in place of the real addresses. `home`: the server is this one, on your own network."""
     rows = lambda items: ", ".join("{" + ", ".join(map(str, i)) + "}" for i in items)
     ports = lambda kind: "".join(f"{{{port}, {step}, {n}}}, " for n, r in enumerate(p.routes) for port, step in getattr(r, kind).items())
     builds = [(json.dumps(b["version"]), "{" + ", ".join(f"{b['places'].get(n, 0):#x}" for n in game.PLACES) + "}", hex(b["build_id_at"]), len(b["build_id"]) // 2,
                "{" + ", ".join(f"0x{x:02x}" for x in bytes.fromhex(b["build_id"])) + "}") for b in p.builds]
-    v: dict[str, object] = {"BUILDS": rows(builds), "FILES": json.dumps(p.files), "SIGN_IN": SIGN_IN[p.sign_in], "OWN_RULES": int(not p.routes), "HOME": int(bool(home)),
+    v: dict[str, object] = {"APP": json.dumps(p.app), "BUILDS": rows(builds), "FILES": json.dumps(p.files), "SIGN_IN": SIGN_IN[p.sign_in], "OWN_RULES": int(not p.routes), "HOME": int(bool(home)), "HOME_IP": f"{home[0] if home else 0:#x}u", "HOME_PORT": home[1] if home else 0,
+                            "HOME_HOST": json.dumps(str(ipaddress.IPv4Address(home[0])) if home else ""), "HOME_ADDRESS": json.dumps(f"https://{ipaddress.IPv4Address(home[0])}:{home[1]}" if home else ""),
                             "LOG_IP": f"{log[0]:#x}u", "LOG_PORT": log[1], "RELAY": int(bool(p.relay))}
     if p.own_file:
         v["GAME_FILE"] = json.dumps(p.own_file.as_posix())
@@ -201,8 +202,6 @@ def defines(p: Patch, test: dict[str, object] | None = None, home: tuple[int, in
     if test is not None:
         v |= test
     else:
-        v |= site(p.identity, "IDENTITY", True) | site(p.server, "SERVER", not home)
-        v |= {"SERVER_ADDRESS": json.dumps(p.server), "CERTIFICATE_NAME": json.dumps(p.certificate_name), "AUTHORITY": json.dumps(certificate(p))}
-        if home:
-            v |= {"SERVER_IP": f"{home[0]:#x}u", "SERVER_PORT": home[1]}
+        v |= site(p.identity, "IDENTITY") | site(p.directory, "DIRECTORY")
+        v |= {"CERTIFICATE_NAME": json.dumps(p.certificate_name), "AUTHORITY": json.dumps(certificate(p))}
     return "// Made by build.py from patch.toml and facts.toml.\n#pragma once\n" + "".join(f"#define INF_{k} {x}\n" for k, x in v.items())

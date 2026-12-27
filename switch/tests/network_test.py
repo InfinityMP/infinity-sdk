@@ -4,7 +4,7 @@
 
     network_test.py          a whole Infinity on this computer (infinity-dev) and a game's server with this SDK (examples/server.c).
                              First: cargo build -p infinity -p infinity-dev
-    network_test.py live     only looks: a public page of the real Infinity, with its real name and certificate
+    network_test.py live     only looks: a public page of the real Infinity and one of its directory, with their real names and certificates
 
 tests/network_play.c runs module.c; the connections, the clock and the random numbers come from here. Between the module and
 infinity-dev, which speaks plain HTTP, stands an HTTPS server with a certificate chain like a real one. The module must sign in
@@ -43,9 +43,9 @@ import roots  # noqa: E402
 
 SDK, TARGET = KIT.parent, KIT.parent / "target"
 PLAYER, PIN, GAME = "Ann", "246810", "examplegame"
-INFINITY = "http://127.0.0.1:7461"  # infinity-dev's usual place
-IDENTITY, SERVER, OTHER = "id.test.invalid", "play.test.invalid", "other.test.invalid"
-AT_IDENTITY, AT_SERVER, AT_OTHER, BUILT_IN = "203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.9"  # made-up addresses, led to 127.0.0.1 below
+INFINITY, BEHOLDER = "http://127.0.0.1:7461", "http://127.0.0.1:7462"  # infinity-dev's usual places
+IDENTITY, DIRECTORY, SERVER, OTHER = "id.test.invalid", "list.test.invalid", "play.test.invalid", "other.test.invalid"
+AT_IDENTITY, AT_DIRECTORY, AT_SERVER, AT_OTHER, BUILT_IN = "203.0.113.1", "203.0.113.4", "203.0.113.2", "203.0.113.3", "203.0.113.9"  # made-up addresses, led to 127.0.0.1 below
 ROUTER, PORT = "192.168.1.1", 7000
 NOT_YET, IN_PROGRESS, FAILED = -11, -115, -111  # the console's error numbers
 
@@ -62,8 +62,8 @@ class Network:
     """The connections of the module. `places`: made-up address -> port on 127.0.0.1. Without them it is the real internet."""
 
     def __init__(self, places: dict[str, int] | None) -> None:
-        self.places, self.open_ones, self.answers = places, {}, {}
-        self.clock, self.names, self.asked, self.opened, self.largest_send = time.time, {IDENTITY: AT_IDENTITY, SERVER: AT_SERVER, OTHER: AT_OTHER}, [], 0, 1 << 20
+        self.places, self.open_ones, self.answers, self.offline = places, {}, {}, False
+        self.clock, self.names, self.asked, self.opened, self.largest_send = time.time, {IDENTITY: AT_IDENTITY, DIRECTORY: AT_DIRECTORY, SERVER: AT_SERVER, OTHER: AT_OTHER}, [], 0, 1 << 20
 
     def open(self, stream: int) -> int:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if stream else socket.SOCK_DGRAM)
@@ -74,6 +74,8 @@ class Network:
 
     def connect(self, fd: int, ip: int, port: int) -> int:
         to = socket.inet_ntoa(struct.pack(">I", ip)), port
+        if self.offline:
+            return FAILED
         if self.places is not None:
             if to[0] not in self.places or port != 443:
                 return FAILED
@@ -107,6 +109,8 @@ class Network:
     def send_to(self, fd: int, data: int, size: int, ip: int, port: int) -> int:
         question, server = ctypes.string_at(data, size), socket.inet_ntoa(struct.pack(">I", ip))
         self.asked.append((server, port))
+        if self.offline:
+            return FAILED
         if self.places is None:
             try:
                 return self.open_ones[fd].sendto(question, (server, port))
@@ -159,11 +163,12 @@ def chain(folder: Path, name: str, hosts: list[str], root: tuple | None = None) 
 
 
 class Front:
-    """An HTTPS server that keeps its connections open and passes requests for IDENTITY on to infinity-dev."""
+    """An HTTPS server that keeps its connections open and passes requests for IDENTITY and DIRECTORY on to infinity-dev, whose
+    directory knows no secrets: `official` are the servers that it is to call so, and `hidden` those that it is to leave out."""
 
     def __init__(self, certificate: Path, versions: tuple = ()) -> None:
         front = self
-        self.requests, self.break_off = [], False
+        self.requests, self.break_off, self.official, self.hidden = [], False, set(), set()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version, timeout = "HTTP/1.1", 30
@@ -179,12 +184,17 @@ class Front:
                     self.wfile.flush()
                     self.close_connection = True
                     return
-                if self.headers.get("Host") != IDENTITY:
+                to = {IDENTITY: INFINITY, DIRECTORY: BEHOLDER}.get(self.headers.get("Host"))
+                if not to:
                     return self.send_error(421)
-                c = http.client.HTTPConnection("127.0.0.1", int(INFINITY.rpartition(":")[2]), timeout=10)
+                c = http.client.HTTPConnection("127.0.0.1", int(to.rpartition(":")[2]), timeout=10)
                 c.request(self.command, self.path, body or None, {k: v for k, v in self.headers.items() if k in ("Authorization", "Content-Type")})
                 r = c.getresponse()
                 data = r.read()
+                if to == BEHOLDER and r.status == 200:
+                    answer = json.loads(data)
+                    answer["items"] = [{**i, **({"official": True} if i["endpoint"] in front.official else {})} for i in answer["items"] if i["endpoint"] not in front.hidden]
+                    data = json.dumps(answer).encode()
                 self.send_response(r.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -227,13 +237,13 @@ def load(folder: Path, settings: str, authorities: bytes) -> ctypes.CDLL:
     library = build.bearssl(llvm, ["--target=x86_64-w64-windows-gnu", "-mno-stack-arg-probe"], folder.parent / "bearssl" / "windows")
     build.run(llvm / "clang", *build.WINDOWS, "-I", folder, *build.INCLUDES, KIT / "tests" / "network_play.c", library, "-o", out)
     dll = ctypes.CDLL(str(out))
-    dll.play.restype = dll.log_lines.restype = dll.game_server.restype = ctypes.c_char_p
+    dll.play.restype = dll.log_lines.restype = dll.game_server.restype = dll.look_up.restype = dll.ask_directory.restype = ctypes.c_char_p
     return dll
 
 
-def look(dll: ctypes.CDLL, path: str) -> tuple[int, bytes]:
+def look(dll: ctypes.CDLL, path: str, who: int = 0) -> tuple[int, bytes]:
     body = ctypes.c_char_p()
-    return dll.fetch(0, path.encode(), ctypes.byref(body)), body.value or b""
+    return dll.fetch(who, path.encode(), ctypes.byref(body)), body.value or b""
 
 
 def ask(path: str, body: dict, bearer: str = "") -> dict:
@@ -241,14 +251,16 @@ def ask(path: str, body: dict, bearer: str = "") -> dict:
     return json.loads(urllib.request.urlopen(request, timeout=10).read())
 
 
-def say_to(server: socket.socket, text: str, port: int = PORT) -> str:
-    """One word with examples/server.c, which has a datagram for each thing."""
-    for _ in range(40):  # it may still be waiting for Infinity's keys
-        server.sendto(text.encode(), ("127.0.0.1", port))
-        try:
-            return server.recv(2000).rstrip(b"\0").decode()
-        except (TimeoutError, ConnectionResetError):
-            pass
+def say_to(text: str, port: int = PORT) -> str:
+    """One word with examples/server.c, which has a datagram for each thing. From a new place each time: a late answer isn't taken for the next one."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(0.25)
+        for _ in range(40):  # it may still be waiting for Infinity's keys
+            s.sendto(text.encode(), ("127.0.0.1", port))
+            try:
+                return s.recv(2000).rstrip(b"\0").decode()
+            except (TimeoutError, ConnectionResetError):
+                pass
     return "nothing"
 
 
@@ -290,15 +302,16 @@ def main() -> int:
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     example, number = config.read(KIT / "example"), lambda ip: f"{struct.unpack('>I', socket.inet_aton(ip))[0]:#x}u"
-    values = {**build.TEST, "CERTIFICATE_NAME": '""', "SERVER_NAME": json.dumps(SERVER), "SERVER_PORT": PORT, "SERVER_IP": number(BUILT_IN),
-              "SERVER_ADDRESS": json.dumps(f"https://{SERVER}:{PORT}"), "IDENTITY_NAME": json.dumps(IDENTITY), "IDENTITY_IP": number(BUILT_IN)}
+    values = {**build.TEST, "CERTIFICATE_NAME": '""', "IDENTITY_NAME": json.dumps(IDENTITY), "IDENTITY_IP": number(BUILT_IN), "DIRECTORY_NAME": json.dumps(DIRECTORY), "DIRECTORY_IP": number(BUILT_IN)}
     if sys.argv[1:]:
-        dll, net = load(folder, config.defines(example, {**values, **config.site(config.INFINITY, "IDENTITY", True)}), roots.ROOTS.read_bytes()), Network(None)
+        dll, net = load(folder, config.defines(example, {**values, **config.site(config.INFINITY, "IDENTITY"), **config.site(config.DIRECTORY, "DIRECTORY")}), roots.ROOTS.read_bytes()), Network(None)
         io = net.io()
         dll.start(ctypes.byref(io))
         status, body = look(dll, "/identity/v1/keys")
         check(status == 200 and b'"publicKey"' in body, f"{config.INFINITY} answers with its keys")
-        check("as built in" not in dll.log_lines().decode(), "a name server gave its address")
+        status, body = look(dll, "/v2/games", 2)
+        check(status == 200 and body.startswith(b"{"), f"{config.DIRECTORY} answers too")
+        check("as built in" not in dll.log_lines().decode(), "a name server gave their addresses")
         net.clock = lambda: 0
         check(look(dll, "/identity/v1/keys")[0] == 0, "with a wrong clock it is refused")
         return check.failed
@@ -312,16 +325,16 @@ def main() -> int:
     shutil.copy(TARGET / "debug" / "infinity.dll", folder)
     subprocess.run([str(build.find_llvm() / "clang.exe"), "-O1", "-I", str(SDK / "include"), str(SDK / "examples" / "server.c"), str(TARGET / "debug" / "infinity.dll.lib"), "-lws2_32",
                     "-o", str(folder / "server.exe")], check=True)
-    root = chain(folder, "good", [IDENTITY])
+    root = chain(folder, "good", [IDENTITY, DIRECTORY])
     dll = load(folder, config.defines(example, values), root[1].public_bytes(serialization.Encoding.PEM))
     front = Front(folder / "good.pem")
-    net = Network({AT_IDENTITY: front.port, BUILT_IN: front.port})
+    net = Network({AT_IDENTITY: front.port, AT_DIRECTORY: front.port, BUILT_IN: front.port})
     io = net.io()
     dll.start(ctypes.byref(io))
 
     # Everything that infinity-dev and the servers write stays in this folder.
     # The servers are told where Infinity is, as `infinity-dev play` does it.
-    here = {**os.environ, "TMP": str(folder), "TEMP": str(folder), "INFINITY_IDENTITY": INFINITY, "INFINITY_BEHOLDER": "http://127.0.0.1:7462", "INFINITY_SCORES": "http://127.0.0.1:7464"}
+    here = {**os.environ, "TMP": str(folder), "TEMP": str(folder), "INFINITY_IDENTITY": INFINITY, "INFINITY_BEHOLDER": BEHOLDER, "INFINITY_SCORES": "http://127.0.0.1:7464"}
     running, logs = [], []
 
     def start(name: str, at: Path, *command: object) -> None:
@@ -346,26 +359,59 @@ def main() -> int:
             shutil.copy(folder / "infinity.dll", folder / name)
             start(name, folder / name, shutil.copy(folder / "server.exe", folder / name), port, f"https://{name}:{port}")  # (each has a key of its own there)
 
+        # Both servers say in the directory where they are. No patch does.
+        first, second, listed = f"https://{SERVER}:{PORT}", f"https://{OTHER}:{PORT + 1}", f"/v2/{GAME}/listings"
+        there = lambda: {i["endpoint"] for i in json.loads(urllib.request.urlopen(BEHOLDER + listed, timeout=10).read())["items"]}
+        for _ in range(100):
+            if there() == {first, second}:
+                break
+            time.sleep(0.2)
+        check(there() == {first, second}, "the directory lists both servers")
+        ip, port, size = ctypes.c_uint32(), ctypes.c_int(), ctypes.c_uint32()
+
+        def leads_to() -> tuple[str, int]:
+            dll.game_server(ctypes.byref(ip), ctypes.byref(port), ctypes.byref(size))
+            return socket.inet_ntoa(struct.pack(">I", ip.value)), port.value
+
+        check(dll.play(login) == b"" and leads_to()[0] == "0.0.0.0", "neither is official, and the player picked none: the game goes nowhere")
+        front.official = {first}
+        dll.choose(None)
+        front.requests = []
+        check(dll.look_up(b"login.example-game.com") == b"198.51.100.1" and leads_to() == (AT_SERVER, PORT) and front.requests == [f"GET {listed}"],
+              "a game that looks up its server before it signs in is led to the official one")
         net.opened, front.requests = 0, []
+        dll.choose(None)
         token = dll.play(login).decode()
-        check(token.startswith("nplnid1."), f"the module gets a pass of {len(token)} characters")
-        check(front.requests == ["POST /identity/v1/presence", "POST /identity/v1/tokens", "DELETE /identity/v1/presence"] and net.opened == 1, "in three requests on one connection, and it signs out again")
-        one, two = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
-        one.settimeout(0.25), two.settimeout(0.25)
-        check(say_to(one, f"pass {token}") == f"in {PLAYER}", "a server with this SDK lets the player in under their name")
-        check(say_to(two, f"pass {token[:-6]}AAAAAA").startswith("out"), "and refuses the pass once it is changed")
-        check(say_to(two, f"pass {token}", PORT + 1).startswith("out"), "another server refuses it: a pass is for one server only")
+        check(token.startswith("nplnid1.") and leads_to() == (AT_SERVER, PORT), f"the module gets a pass of {len(token)} characters for the official server")
+        check(front.requests == [f"GET {listed}", "POST /identity/v1/presence", "POST /identity/v1/tokens", "DELETE /identity/v1/presence"] and net.opened == 2, "in four requests on two connections, and it signs out again")
+        check(say_to(f"pass {token}") == f"in {PLAYER}", "a server with this SDK lets the player in under their name")
+        check(say_to(f"pass {token[:-6]}AAAAAA").startswith("out"), "and refuses the pass once it is changed")
+        check(say_to(f"pass {token}", PORT + 1).startswith("out"), "another server refuses it: a pass is for one server only")
         check(dll.play(login.replace(key.encode(), key[:-4].encode() + b"0000")) == b"", "with a wrong key there is no pass")
 
-        ip, port, size = ctypes.c_uint32(), ctypes.c_int(), ctypes.c_uint32()
-        keep = f"v=1\naddress=https://{OTHER}:{PORT + 1}\nname=Other\n#end\n".encode()
+        keep = f"v=1\naddress={second}\nname=Other\n#end\n".encode()
         dll.choose(keep)
         token = dll.play(login).decode()
-        dll.game_server(ctypes.byref(ip), ctypes.byref(port), ctypes.byref(size))
-        check(socket.inet_ntoa(struct.pack(">I", ip.value)) == AT_OTHER and port.value == PORT + 1, "a server that the player chose is looked up, and the game is led there")
-        check(say_to(two, f"pass {token}", PORT + 1) == f"in {PLAYER}", "that one lets the player in with the new pass")
+        check(leads_to() == (AT_OTHER, PORT + 1), "a server that the player chose is looked up, and the game is led there")
+        check(say_to(f"pass {token}", PORT + 1) == f"in {PLAYER}", "that one lets the player in with the new pass")
+        front.hidden = {second}
+        token = dll.play(login).decode()
+        check(leads_to() == (AT_SERVER, PORT) and say_to(f"pass {token}") == f"in {PLAYER}", "it isn't listed any more: the official one takes the player")
+        front.hidden, right = set(), net.places[AT_DIRECTORY]
+        dll.choose(keep)
+        net.places[AT_DIRECTORY] = 1
+        net.names[DIRECTORY] = AT_DIRECTORY
+        check(say_to(f"pass {dll.play(login).decode()}", PORT + 1) == f"in {PLAYER}", "without the directory it is the server that the app left")
+        net.places[AT_DIRECTORY] = right
         net.names.pop(OTHER)
-        check(dll.play(login) == b"", "no pass for a server that nobody knows")
+        check(say_to(f"pass {dll.play(login).decode()}", PORT + 1) == f"in {PLAYER}", "no name server knows it any more: it is where it was")
+        dll.choose(keep)
+        check(dll.play(login) == b"" and leads_to()[0] == "0.0.0.0", "after a new start, no pass for a server that nobody knows")
+        net.offline = True
+        began = time.monotonic()
+        dll.choose(keep)
+        check(dll.look_up(b"login.example-game.com") == b"198.51.100.1" and time.monotonic() - began < 1, "a console that isn't online doesn't hold the game up")
+        net.offline = False
         lines = dll.log_lines().decode()
         check(key not in lines and "nplnid1" not in lines, "the module's log has no secret in it")
     finally:

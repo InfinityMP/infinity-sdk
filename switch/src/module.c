@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // What runs inside the game: it signs in to Infinity as the player who signed in to the Infinity app, and leads the game to
-// the server that this player chose there. The same for every game. What differs is in inf_config.h, which build.py makes
-// from the game's patch.toml and facts.toml, and in its game.h if it has one (infinity_switch.h).
+// the server that this player chose there, or to an official one, as long as Infinity's directory lists it. The same for every
+// game. What differs is in inf_config.h, which build.py makes from the game's patch.toml and facts.toml, and in its game.h if
+// it has one (infinity_switch.h). No address of a game's server is ever built in.
 //
 // The console's linker looks for each function that the game needs in the game, then in modules such as this one, then in the
 // system's library. This one has functions with the system's own names, so the game calls these, and they reach the system's
@@ -25,6 +26,7 @@
 #endif
 #include "choice.h"
 #include "dns.h"
+#include "listing.h"
 #if INF_RELAY
 #include "relay.h"
 #endif
@@ -36,7 +38,7 @@ static _Alignas(8) Endpoint server;
 static char authority[16 * 1024 + 1];  // PEM
 static u32 authority_size;
 #else
-static _Alignas(8) Endpoint server = {INF_SERVER_IP, INF_SERVER_PORT};  // where it was when this module was built (find_server asks where it is)
+static _Alignas(8) Endpoint server = {INF_HOME_IP, INF_HOME_PORT};  // {0, 0} until the directory has been asked (find_server). Only a build with --home begins with one
 static const char authority[] = INF_AUTHORITY;
 static const u32 authority_size = sizeof authority - 1;
 #endif
@@ -191,14 +193,20 @@ static void log_flush(void) {
     __atomic_clear(&log_busy, __ATOMIC_RELEASE);
 }
 
-// ---- What the app left: the player's own login (login.h) and the server to play on (choice.h) ----
+// ---- What the app left: the player's own login (login.h), and the server that it got from Infinity's directory (choice.h) ----
 
-typedef struct { const char *name; u16 port; u32 built_in; } Site;  // `built_in`: its address when this module was built, 0: not known
+typedef struct { const char *name; u16 port; u32 known; } Site;  // `known`: its address, as far as that is known without asking for the name, or else 0
 static Login login;
 static _Bool login_read;
-static Choice choice;
-static Site home = {INF_SERVER_NAME, INF_SERVER_PORT, INF_SERVER_IP};  // the server that is built in, until the player's choice is read
-static const char *home_address = INF_SERVER_ADDRESS;                  // the same as a pass names it
+// The server that the app left, and the one that the game goes to. Both come from the directory, but in a build with --home.
+static Choice wanted, playing = {INF_HOME_ADDRESS, INF_HOME_HOST, INF_HOME_PORT, INF_HOME_IP};
+static Site home = {playing.host, INF_HOME ? INF_HOME_PORT : 443, INF_HOME_IP};  // the second one again, to ask it something. Only as long as playing.address isn't ""
+static _Bool pass_lock;
+#define MILLISECOND 1000000ll
+static void enter(_Bool *door) { while (__atomic_test_and_set(door, __ATOMIC_ACQUIRE)) sdk_sleep(MILLISECOND); }
+static void leave(_Bool *door) { __atomic_clear(door, __ATOMIC_RELEASE); }
+static void lock(void) { enter(&pass_lock); }
+static void unlock(void) { leave(&pass_lock); }
 // A small file among the game's own ones. Returns the system's error, or 0 with all of it in `text` ("" when it is too long).
 static u32 read_own(const char *path, char *text, u32 room) {
     u64 file, got = 0;
@@ -211,31 +219,40 @@ static u32 read_own(const char *path, char *text, u32 room) {
     return result;
 }
 
-// Always over HTTPS with a seat server, also when it announces http: then its certificate is what is missing.
+// From here on, this is the game's server. Always over HTTPS with a seat server, also when it announces http: then its
+// certificate is what is missing.
+static void play_on(const Choice *c, const char *says) {
+    const char *same = skip(c->address, playing.address);
+    if (same && !*same) return;
+    lock();
+    playing = *c;
+    home.port = c->port, home.known = c->ip && dns_public_address(c->ip) ? c->ip : 0;  // (never into the player's own home)
+    unlock();
+    LOG(put("server: "), put(c->address), put(says));
+}
+// The directory has none for this game: nobody signs in any more, and what was known until now doesn't count. A game that is on
+// its server already is left alone: right after the directory was started again its list is empty for half a minute.
+static void play_nowhere(void) {
+    lock();
+    playing.address[0] = 0;
+    unlock();
+}
 static void take_choice(void) {
     char text[640];
     Choice c;
     if (INF_HOME) return;  // a test with a server at home, and no other
     const u32 result = read_own(INF_FILES "infinity/server.txt", text, sizeof text);
-    if (result || !read_choice(text, &c)) {
-        LOG(put(result ? "server: no choice, 0x" : "server: the choice is damaged"), result ? put_number(result, 16) : (void)0, put(", so it is the one built in"));
-        return;
-    }
-    const _Bool at_home = c.ip && !dns_public_address(c.ip);  // never into the player's own home
-    const char *a = skip(c.address, INF_SERVER_ADDRESS);
-    choice = c, home_address = choice.address;
-    home = (Site){choice.host, c.port, at_home ? 0 : c.ip ? c.ip : a && !*a ? INF_SERVER_IP : 0};
-#if INF_SIGN_IN != BY_SEAT
-    Endpoint e = {home.built_in, c.port};
-    __atomic_store(&server, &e, __ATOMIC_RELEASE);
-#endif
-    LOG(put("server: "), put(choice.address), put(", as chosen in the app"));
+    if (!result && read_choice(text, &c)) wanted = c, play_on(&c, ", as the app left it");
+    else LOG(put(result ? "server: the app left none, 0x" : "server: what the app left is damaged"), result ? put_number(result, 16) : (void)0);
 }
-// Games open their own files at their very start, long before they ask for a player. Two threads at once write the same.
+// Games open their own files at their very start, long before they ask for a player.
 static _Bool have_login(void) {
+    static _Bool reading;
+    static u32 tries;
     if (!active) return 0;
     if (__atomic_load_n(&login_read, __ATOMIC_ACQUIRE)) return 1;
-    static u32 tries;
+    enter(&reading);
+    if (login_read) return leave(&reading), 1;  // another thread was first
     char text[256];
     const u32 result = read_own(INF_FILES "infinity/login.txt", text, sizeof text);
     Login l;
@@ -243,28 +260,25 @@ static _Bool have_login(void) {
     memset(text, 0, sizeof text);
     if (good) login = l, take_choice(), __atomic_store_n(&login_read, 1, __ATOMIC_RELEASE);
     if (good || tries++ < 3) LOG(put(good ? "login: read" : result ? "login: none, 0x" : "login: damaged"), result ? put_number(result, 16) : (void)0);
+    leave(&reading);
     return good;
 }
 
 // One thread of our own asks the servers, from the game's first request until the game ends. The game only sees the outcome.
 enum { PASS_NONE, PASS_ASKED, PASS_THERE, PASS_FAILED };
 static int pass_state;
-static _Bool pass_wanted, pass_lock, thread_made;
+static _Bool pass_wanted, thread_made;
 static char pass_token[3073];  // what the game gets. The system's own tokens are never longer
 static u32 pass_size;
 static _Alignas(16) u8 thread_object[1024];
 static _Alignas(4096) u8 thread_stack[0x10000];
 
-#define MILLISECOND 1000000ll
-static void lock(void) { while (__atomic_test_and_set(&pass_lock, __ATOMIC_ACQUIRE)) sdk_sleep(MILLISECOND); }
-static void unlock(void) { __atomic_clear(&pass_lock, __ATOMIC_RELEASE); }
-
 // The thread's own, too large for its stack.
 static char ask_body[1600], ask_answer[48 * 1024], ask_bearer[512], ask_pass[1400], ask_claims[1024];
 
-// ---- The web: only Infinity's Identity service and the server that the game plays on ----
+// ---- The web: only Infinity's Identity service and directory, and the server that the game plays on ----
 
-static const Site identity = {INF_IDENTITY_NAME, INF_IDENTITY_PORT, INF_IDENTITY_IP};
+static const Site identity = {INF_IDENTITY_NAME, INF_IDENTITY_PORT, INF_IDENTITY_IP}, directory = {INF_DIRECTORY_NAME, INF_DIRECTORY_PORT, INF_DIRECTORY_IP};
 static const Site *web_site;  // who the open connection leads to
 
 #ifdef INF_MADE_UP_WEB  // tests/module_test.c has its own servers. The real thing is tested by tests/network_test.py
@@ -279,18 +293,22 @@ static u32 web_find(const Site *site);
 #include "https.h"
 #endif
 
+static void write_request(Text *t, const Site *site, const char *method, const char *path, const char *bearer, const char *body) {
+    u32 length = 0;
+    while (body[length]) length++;
+    add(t, method), add(t, " "), add(t, path), add(t, " HTTP/1.1\r\nHost: "), add(t, site->name);
+    if (site->port != 443) add_char(t, ':'), add_number(t, site->port, 10, 1);
+    add(t, "\r\nUser-Agent: infinity-switch-game\r\nContent-Type: application/json\r\n");
+    if (bearer) add(t, "Authorization: Bearer "), add(t, bearer), add(t, "\r\n");
+    add(t, "Content-Length: "), add_number(t, length, 10, 1), add(t, "\r\n\r\n"), add(t, body);
+}
+
 // One request. Returns the HTTP status, 0 without a whole answer; ask_answer gets the answer's body. `path` starts with "/".
 static int ask(const Site *site, const char *method, const char *path, const char *bearer, const char *body) {
     static char request[2400];
-    WebAnswer a = {0, 0, 0};
-    u32 length = 0;
-    while (body[length]) length++;
+    WebAnswer a = {.status = 0};
     Text t = text_in(request, sizeof request);
-    add(&t, method), add(&t, " "), add(&t, path), add(&t, " HTTP/1.1\r\nHost: "), add(&t, site->name);
-    if (site->port != 443) add_char(&t, ':'), add_number(&t, site->port, 10, 1);
-    add(&t, "\r\nUser-Agent: infinity-switch-game\r\nContent-Type: application/json\r\n");
-    if (bearer) add(&t, "Authorization: Bearer "), add(&t, bearer), add(&t, "\r\n");
-    add(&t, "Content-Length: "), add_number(&t, length, 10, 1), add(&t, "\r\n\r\n"), add(&t, body);
+    write_request(&t, site, method, path, bearer, body);
     for (int i = 0; i < 2 && !t.full; i++) {
         const _Bool kept = web_site == site;
         u32 got = 0;
@@ -315,6 +333,49 @@ static void log_ask(const char *what, int status) {
     log_flush();
 }
 
+// The directory's list of this game's servers, on a connection of its own. Returns what it says (list_says).
+static int ask_list(Choice *out) {
+    static Listing list;
+    char request[400];
+    WebAnswer a = {.status = 0};
+    WebBody body = {.over = 0};
+    i64 head = 0;
+    u32 got = 0;
+    Text t = text_in(request, sizeof request);
+    write_request(&t, &directory, "GET", "/v2/" INF_APP "/listings", 0, "");
+    list_begin(&list, wanted.address, playing.address);
+    for (_Bool more = !t.full && web_open(&directory) && web_write(request, t.size); more && !list.whole && !body.over && list.rank != ENTRY_WANTED;) {
+        const int n = got < sizeof ask_answer - 1 ? web_read(ask_answer + got, sizeof ask_answer - 1 - got) : -1;
+        if (n <= 0) break;
+        got += (u32)n;
+        ask_answer[got] = 0;
+        u32 at = 0;
+        if (!head) {
+            if (!(head = read_head(ask_answer, got, &a))) continue;
+            if (head < 0 || a.status != 200) break;
+            body = body_of(&a), at = (u32)head;
+        }
+        for (; at < got; at++) if (body_has(&body, ask_answer[at])) list_char(&list, ask_answer[at]);
+        got = 0;
+    }
+    web_close();
+    log_ask("directory", a.status);
+    return a.status == 404 ? LISTED_NONE : list_says(&list, out);  // 404: it has no such game (any more)
+}
+
+// Asks the directory where the game's servers are now. The one that the app left stays while it is listed, else it is an official
+// one. Without a good answer it is the last one that the directory gave, to the app or to us. 0: there is none.
+static _Bool find_home(void) {
+    if (INF_HOME) return 1;
+    Choice c;
+    const int found = ask_list(&c);
+    if (found == LISTED) play_on(&c, ", as the directory says");
+    if (found == LISTED_NONE) play_nowhere();
+    if (playing.address[0]) return 1;
+    LOG(put(found == LISTED_NONE ? "server: the directory has none for this game" : "server: no answer from the directory, and none is known"));
+    return 0;
+}
+
 // ask_pass: Infinity's word on who this is, for this one server. Signs in for a moment and out again.
 static _Bool get_pass(void) {
     Text t = text_in(ask_body, sizeof ask_body);
@@ -323,7 +384,7 @@ static _Bool get_pass(void) {
     log_ask("sign in", status);
     if (status != 200 || !json_value(ask_answer, "token", ask_bearer, sizeof ask_bearer)) return 0;
     t = text_in(ask_body, sizeof ask_body);
-    add(&t, "{\"aud\":\""), add(&t, home_address), add(&t, "\"}");
+    add(&t, "{\"aud\":\""), add(&t, playing.address), add(&t, "\"}");
     status = ask(&identity, "POST", "/identity/v1/tokens", ask_bearer, ask_body);
     log_ask("pass", status);
     _Bool good = status == 200 && json_value(ask_answer, "token", ask_pass, sizeof ask_pass);
@@ -399,7 +460,7 @@ static int take_seat(void) {
 static _Bool renew(void) {
     if (seat_path[0] && keep_seat() == 200) return 1;
     seat_path[0] = 0;
-    int status = get_pass() && get_server() ? take_seat() : 0;
+    int status = find_home() && get_pass() && get_server() ? take_seat() : 0;
     // 409: the seat of the game's last run. The server gives it up 25 s after it last heard from it.
     for (u32 i = 0; status == 409 && i < 6; i++) {
         sdk_sleep(5000 * MILLISECOND);
@@ -408,13 +469,13 @@ static _Bool renew(void) {
     return seat_path[0];
 }
 #else
-// Where the server is now.
+// Where the server is now, by its name. When nobody knows that, it isn't the one from before either: the directory has named another since.
 static _Bool find_server(void) {
     if (INF_HOME) return 1;
     Endpoint e = {web_find(&home), home.port};
-    if (!e.ip) return 0;
+    if (!e.ip) e.port = 0;
     __atomic_store(&server, &e, __ATOMIC_RELEASE);
-    return 1;
+    return e.ip != 0;
 }
 
 #if INF_SIGN_IN == BY_PASS
@@ -427,7 +488,7 @@ static u32 game_token(const Pass *pass, char *out, u32 room) {
 
 static _Bool renew(void) {
     static char work[2048];
-    if (!find_server() || !get_pass()) return 0;
+    if (!find_home() || !find_server() || !get_pass()) return 0;
     const Pass pass = {ask_pass, ask_claims, login.name, login.uid, work, sizeof work};
     lock();
     pass_size = game_token(&pass, pass_token, sizeof pass_token);
@@ -436,10 +497,25 @@ static _Bool renew(void) {
     memset(work, 0, sizeof work);
     return pass_size;
 }
+// Before anybody signs in (server_wait): a lookup wants the server; it has been asked for once, or waited for long enough.
+static _Bool server_wanted, server_asked;
+static u32 server_tries;
+static i64 server_pause;  // milliseconds until the next try
+static void find_early(void) {
+    if (__atomic_exchange_n(&server_wanted, 0, __ATOMIC_ACQ_REL)) server_tries = 7, server_pause = 0;
+    if (!server_tries || server.ip || __atomic_load_n(&pass_wanted, __ATOMIC_ACQUIRE) || (server_pause -= 100) > 0) return;
+    server_tries--, server_pause = 10000;  // the console may not be online yet: again, a few times, but nobody waits for that
+    if (find_home()) find_server();
+    log_flush();
+    __atomic_store_n(&server_asked, 1, __ATOMIC_RELEASE);
+}
 #endif
 
 static void login_step(void) {
     sdk_sleep(100 * MILLISECOND);
+#if INF_SIGN_IN != BY_SEAT
+    find_early();
+#endif
     _Bool asked = __atomic_exchange_n(&pass_wanted, 0, __ATOMIC_ACQ_REL);
 #if INF_SIGN_IN == BY_SEAT
     // (a sleeping console says nothing, so after it the seat may be gone: then a new one is taken here, or when the game asks)
@@ -447,6 +523,9 @@ static void login_step(void) {
 #endif
     if (!asked) return;
     _Bool good = renew();
+#if INF_SIGN_IN != BY_SEAT
+    __atomic_store_n(&server_asked, 1, __ATOMIC_RELEASE);  // it has been, just now: a lookup that waits for that goes on
+#endif
     LOG(put(good ? "login: ready, " : "login: failed, "), put_number(good ? pass_size : 0, 10));
     log_flush();
     memset(ask_body, 0, sizeof ask_body), memset(ask_answer, 0, sizeof ask_answer), memset(ask_bearer, 0, sizeof ask_bearer);
@@ -459,20 +538,26 @@ static void login_thread(void *unused) {
     for (;;) login_step();
 }
 
+static _Bool thread_start(void) {
+    static _Bool making;  // two of the game's threads may come here at once
+    enter(&making);
+    if (!thread_made) {
+        const u32 result = sdk_thread_create(thread_object, login_thread, 0, thread_stack, sizeof thread_stack, 28);  // after the game's own threads (16; 31 is the last)
+        if (result) LOG(put("login: no thread, 0x"), put_number(result, 16));
+        else thread_made = 1, sdk_thread_start(thread_object);
+    }
+    const _Bool made = thread_made;
+    leave(&making);
+    return made;
+}
+
 static _Bool pass_start(void) {
     if (!have_login()) return 0;
     __atomic_store_n(&pass_state, PASS_ASKED, __ATOMIC_RELEASE);
     __atomic_store_n(&pass_wanted, 1, __ATOMIC_RELEASE);
-    if (__atomic_exchange_n(&thread_made, 1, __ATOMIC_ACQ_REL)) return 1;
-    u32 result = sdk_thread_create(thread_object, login_thread, 0, thread_stack, sizeof thread_stack, 28);  // after the game's own threads (16; 31 is the last)
-    if (result) {
-        LOG(put("login: no thread, 0x"), put_number(result, 16));
-        __atomic_store_n(&pass_state, PASS_FAILED, __ATOMIC_RELEASE);
-        __atomic_store_n(&thread_made, 0, __ATOMIC_RELEASE);
-        return 0;
-    }
-    sdk_thread_start(thread_object);
-    return 1;
+    if (thread_start()) return 1;
+    __atomic_store_n(&pass_state, PASS_FAILED, __ATOMIC_RELEASE);
+    return 0;
 }
 
 static _Bool pass_there(void) { return __atomic_load_n(&pass_state, __ATOMIC_ACQUIRE) == PASS_THERE; }
@@ -589,6 +674,22 @@ u32 inf_token(u64 *size, char *buffer, u64 capacity, const void *user) {
 
 // ---- Names ----
 
+#if INF_SIGN_IN != BY_SEAT
+// Some games look up their servers as they start, long before anybody signs in, and send a packet there to learn what the
+// player's router does. So the directory is asked at the first lookup, and the game waits as it would for a slow name server:
+// for the first answer, or 20 s at most, all its threads together. A game with a seat server signs in first (get_server).
+static _Bool server_begun;
+static void server_wait(void) {
+    if (server.ip || !have_login()) return;
+    if (!__atomic_exchange_n(&server_begun, 1, __ATOMIC_ACQ_REL)) {
+        __atomic_store_n(&server_wanted, 1, __ATOMIC_RELEASE);
+        if (!thread_start()) __atomic_store_n(&server_asked, 1, __ATOMIC_RELEASE);
+    }
+    for (u32 i = 0; i < 2000 && !server.ip && !__atomic_load_n(&server_asked, __ATOMIC_ACQUIRE); i++) sdk_sleep(10 * MILLISECOND);
+    __atomic_store_n(&server_asked, 1, __ATOMIC_RELEASE);  // whoever came later goes on too
+}
+#endif
+
 // The address to look up in place of the name; NULL when the name is refused.
 static const char *resolve(const char *name, char out[16]) {
     log_flush();
@@ -596,9 +697,15 @@ static const char *resolve(const char *name, char out[16]) {
     LOG(put("name: "), put(name), put(rule == NAME_REFUSED ? " -> refused" : rule == NAME_NUMERIC ? " -> as is" : " -> server "),
         rule < NAME_SERVER ? (void)0 : put_number((u64)(rule - NAME_SERVER + 1), 10));
     log_flush();
-    if (rule == NAME_REFUSED || (rule >= NAME_SERVER && !server.ip)) return 0;
+    if (rule == NAME_REFUSED) return 0;
     if (rule == NAME_NUMERIC) return name;
+#if INF_SIGN_IN == BY_SEAT
+    if (!server.ip) return 0;
+#else
+    server_wait();  // (with [[route]] tables the game gets its answer all the same: that address is always good, and packets to it are lost until the server is known)
+#endif
     u32 ip = name_address(server, rule);
+    if (!ip) return 0;
     int n = 0;
     for (int shift = 24; shift >= 0; shift -= 8) {
         u32 part = ip >> shift & 255;
@@ -646,9 +753,8 @@ static int do_connect(int fd, const u8 *to, u32 size) {
     u8 copy[16];
     _Bool known = read_address(to, size, &asked), udp = is_udp(fd);
     real = asked;
-    if (udp) {
-        if (known && active) udp_out(server, &real);
-    } else if (!active || !known || !server.ip || !tcp_out(server, &real)) {
+    const _Bool ours = active && known && (udp ? udp_out(server, &real) : tcp_out(server, &real));
+    if (udp ? ours && !real.ip : !ours || !server.ip) {
         LOG(put("connect: "), put_address(asked), put(" -> refused"));
         log_flush();
         sdk_set_error(111);  // ECONNREFUSED
@@ -713,7 +819,7 @@ static i64 relay_out(int fd, const void *data, u64 size, int flags) {
 
 // Sends the packet through the server if this player needs that. Returns whether it did; the game's own answer is in `sent`.
 static _Bool relay_send(int fd, const void *data, u64 size, int flags, Endpoint to, i64 *sent) {
-    if (size > RELAY_LARGEST) return 0;
+    if (size > RELAY_LARGEST || !server.ip) return 0;
     relay_enter();
     const int through = relay_through(fd, to, relay_now());
     relay_leave();
@@ -767,6 +873,7 @@ i64 inf_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32
     if (!active || !read_address(to, to_size, &real)) return sdk_send_to(fd, data, size, flags, to, to_size);
     u8 copy[16];
     const _Bool ours = udp_out(server, &real);
+    if (ours && !real.ip) return (i64)size;  // the server isn't known yet: lost on the way, as any packet may be
     if (ours) make_address(copy, real), to = copy, to_size = sizeof copy;
 #if INF_RELAY
     i64 through;
@@ -799,9 +906,6 @@ i64 inf_receive_from(int fd, void *data, u64 size, int flags, u8 *from, u32 *fro
 
 // ---- TLS: the server's own certificate authority and name, for the game's connections only ----
 
-// The name that the certificate must have: the one in patch.toml, or that of the server itself.
-static const char *certificate_name(void) { return INF_CERTIFICATE_NAME[0] ? INF_CERTIFICATE_NAME : home.name; }
-
 EXPORT u32 inf_tls_create(void *connection, void *context) NAME("nnsslConnectionCreate");
 u32 inf_tls_create(void *connection, void *context) {
     // Imported for every connection: an ID can come back for a new context after the old one is destroyed, so "seen
@@ -827,7 +931,12 @@ u32 inf_tls_create(void *connection, void *context) {
 EXPORT u32 inf_tls_host(void *connection, const char *name, u32 size) NAME("nnsslConnectionSetHostName");
 u32 inf_tls_host(void *connection, const char *name, u32 size) {
     (void)name, (void)size;
-    u32 result = sdk_connection_host(connection, certificate_name(), (u32)strlen(certificate_name()));
+    char own[sizeof playing.host];  // the name that the certificate must have: the one in patch.toml, or that of the server itself
+    lock();
+    memcpy(own, playing.host, sizeof own);
+    unlock();
+    const char *right = INF_CERTIFICATE_NAME[0] ? INF_CERTIFICATE_NAME : own;
+    u32 result = sdk_connection_host(connection, right, (u32)strlen(right));
     if (result) LOG(put("tls: name failed 0x"), put_number(result, 16));
     return result;
 }
