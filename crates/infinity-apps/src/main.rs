@@ -333,8 +333,8 @@ fn run(a: &Args, var: impl Fn(&str) -> Option<String>, out: &mut dyn Write) -> R
         return writeln!(out, "{HELP}").map_err(|e| failed(e.to_string()));
     }
     let app = |id: &str| -> Run<String> {
-        let plain = (3..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        plain.then(|| format!("/apps/{id}")).ok_or_else(|| usage("An app's short name has 3 to 24 small letters and digits."))
+        let plain = (3..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        plain.then(|| format!("/apps/{id}")).ok_or_else(|| usage("An app's short name has 3 to 24 small letters, digits and hyphens."))
     };
     // A word of the path, whatever is in it.
     let part = |s: &str| -> Run<String> {
