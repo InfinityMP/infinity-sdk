@@ -237,6 +237,13 @@ impl Passes {
         Some((crate::clean(c["uid"].as_str()?, 63), iat as i64 - unix as i64))
     }
 
+    /// What came is of no use: it is asked for once more, in a second.
+    pub fn later(&mut self, audience: &str, now: Instant) {
+        if let Some(p) = self.0.get_mut(audience) {
+            p.retry = now + Duration::from_secs(1);
+        }
+    }
+
     pub fn fail(&mut self, audience: &str, error: i32, why: &str, retry: Duration, now: Instant) {
         if let Some(p) = self.0.get_mut(audience) {
             p.failed = Some((error, why.into()));

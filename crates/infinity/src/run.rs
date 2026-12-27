@@ -266,9 +266,6 @@ impl Infinity {
         let session = Arc::new(Session::new(s.log.clone(), Http::default(), &s.identity, app, s.accounts.clone()));
         // Many games take the player's name as they start: it is there at once, and the id once the service said it.
         let me = session.name().map_or_else(Me::default, |name| Me { sign: Sign::In, name, ..Me::default() });
-        if me.sign == Sign::In {
-            rooms.expects_somebody();
-        }
         let core = Core {
             rooms,
             me,
@@ -300,6 +297,12 @@ impl Infinity {
             log: s.log.clone(),
             start: Instant::now(),
         });
+        {
+            let (now, mut c) = (shared.now(), shared.lock());
+            if c.me.sign == Sign::In {
+                c.rooms.expects_somebody("", now);
+            }
+        }
         let (jobs, todo) = channel();
         let beholder = s.beholder.trim_end_matches('/').to_string();
         let mut inf = Infinity { shared: shared.clone(), threads: Vec::new(), jobs: Some(jobs.clone()) };
@@ -870,7 +873,7 @@ fn ask_identity(shared: &Shared, session: &Session) {
                 let player = known.player.as_ref().filter(|_| me.sign == Sign::In).map(|(_, p)| p.clone());
                 c.rooms.signed_in(player, shared.now());
             } else {
-                c.rooms.expects_somebody();
+                c.rooms.expects_somebody(&me.id, shared.now());
             }
             if me.sign != Sign::In || (!me.id.is_empty() && !c.me.id.is_empty() && c.me.id != me.id) {
                 c.social.forget();

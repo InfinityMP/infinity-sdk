@@ -524,7 +524,8 @@ fn only_the_identity_service_s_word_counts() {
     let own = SigningKey::from_bytes(&[66; 32]);
     let door = place(&w, Side::Joiner);
     w.players[1].rooms.passes.get(&door, now.at);
-    w.players[1].rooms.pass(&door, &sign(&own, "Eve", &door, now.unix), now);
+    // Past our own check, as a changed game would.
+    w.players[1].rooms.passes.put(&door, &sign(&own, "Eve", &door, now.unix), now.at, now.unix).unwrap();
     w.join(1, &code);
     w.until("told", 15_000, |w| w.stage(1) == Stage::None);
     assert_eq!(w.why(1), (code::REFUSED, Refusal::NotSignedIn.words().into()));
@@ -547,10 +548,10 @@ fn a_host_who_cannot_prove_who_they_are_is_left() {
     let code = w.open(0, info(4));
     let Place::Host(h) = &w.players[0].rooms.place else { panic!() };
     let (door, own) = (audience(&h.key.public(), Side::Joiner), audience(&h.key.public(), Side::Host));
-    // Ann shows Cid's pass for her door, as if she were Cid.
+    // Ann shows Cid's pass for her door, as if she were Cid, with a changed game: ours keeps no pass of somebody else's.
     let now = w.now(0);
     let stolen = sign(&w.key, "Cid", &door, now.unix);
-    w.players[0].rooms.pass(&own, &stolen, now);
+    w.players[0].rooms.passes.put(&own, &stolen, now.at, now.unix).unwrap();
     w.join(1, &code);
     w.until("told", 15_000, |w| w.stage(1) == Stage::None);
     assert_eq!(w.why(1), (code::REFUSED, "The host of that room could not prove who they are.".into()));
@@ -685,7 +686,7 @@ fn a_pass_asked_for_at_the_start_comes_too() {
     r.signed_in(None, now);
     assert!(matches!(r.server_pass(server, now), Got::Failed(code::SIGNED_OUT, _)));
     assert_eq!(r.next_event(), None, "nobody is signed in: no event comes");
-    r.expects_somebody();
+    r.expects_somebody("", now);
     assert_eq!(r.server_pass(server, now), Got::Wait);
     r.signed_in(Some(ann), now);
     assert_eq!(r.passes_due(now), [server], "what was asked for before is not forgotten");
@@ -695,12 +696,40 @@ fn a_pass_asked_for_at_the_start_comes_too() {
     let now = w.now(0);
     let r = &mut w.players[0].rooms;
     r.signed_in(None, now);
-    r.expects_somebody();
+    r.expects_somebody("", now);
     assert_eq!(r.server_pass(server, now), Got::Wait);
     r.signed_in(None, now);
     r.signed_in(None, now);
     assert!(matches!(r.next_event(), Some(Event::Pass { error: code::SIGNED_OUT, .. })));
     assert_eq!(r.next_event(), None, "once");
+}
+
+/// Whoever plays gets passes of their own only, whenever the player on this computer changes.
+#[test]
+fn a_pass_is_never_handed_to_the_next_player() {
+    let mut w = World::new(&["Ann"]);
+    let server = "https://play.example.net:8000";
+    let now = w.now(0);
+    let bob = Player { name: "Bob".into(), id: "uid-Bob".into(), since: UNIX, until: UNIX + 600 };
+    let (anns, bobs) = (sign(&w.key, "Ann", server, now.unix), sign(&w.key, "Bob", server, now.unix));
+    let r = &mut w.players[0].rooms;
+    // Bob signs in while Ann's is on its way.
+    assert_eq!(r.server_pass(server, now), Got::Wait);
+    r.signed_in(Some(bob), now);
+    assert_eq!(r.passes_due(now), [server], "Bob's is asked for by itself");
+    assert_eq!(r.pass(server, &anns, now).as_deref(), Some("uid-Ann"));
+    assert_eq!((r.server_pass(server, now), r.next_event()), (Got::Wait, None));
+    assert!(r.passes_due(now).is_empty(), "not over and over");
+    let soon = Now { at: now.at + Duration::from_secs(1), ..now };
+    assert_eq!(r.passes_due(soon), [server]);
+    r.pass(server, &bobs, soon);
+    assert_eq!(r.next_event(), Some(Event::Pass { server: server.into(), error: 0, text: String::new() }));
+    assert_eq!(r.server_pass(server, soon), Got::Pass(bobs.clone()));
+    // Without the network: the same player keeps theirs, and another one gets none.
+    r.expects_somebody("uid-Bob", soon);
+    assert_eq!(r.server_pass(server, soon), Got::Pass(bobs));
+    r.expects_somebody("", soon);
+    assert_eq!(r.server_pass(server, soon), Got::Wait);
 }
 
 #[test]

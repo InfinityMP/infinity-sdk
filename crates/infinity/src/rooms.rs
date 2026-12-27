@@ -519,17 +519,22 @@ impl Rooms {
         self.after_engine(now);
     }
 
-    /// Somebody is signed in on this computer: who, the service says soon ([`Self::signed_in`]).
-    pub fn expects_somebody(&mut self) {
+    /// Somebody is signed in on this computer: who, the service says when it can ([`Self::signed_in`]). `id`: of the player
+    /// that this is known to be; "": not known.
+    pub fn expects_somebody(&mut self, id: &str, now: Now) {
+        if self.me.as_ref().is_some_and(|m| m.id != id) {
+            // Another one: nothing of the last player's is theirs.
+            self.signed_in(None, now);
+        }
         self.expected = true;
     }
 
     /// Who the player is; None: nobody is signed in.
     pub fn signed_in(&mut self, who: Option<Player>, now: Now) {
-        let first = self.me.is_none();
         self.expected = false;
         let same = |a: &Player, b: &Player| a.id == b.id;
-        if self.me.as_ref().zip(who.as_ref()).is_none_or(|(a, b)| !same(a, b)) {
+        let another = self.me.as_ref().zip(who.as_ref()).is_none_or(|(a, b)| !same(a, b));
+        if another {
             self.passes.clear();
             if !matches!(self.place, Place::Nowhere) {
                 let words = if who.is_some() { "Another player signed in." } else { "You signed out of Infinity." };
@@ -543,7 +548,7 @@ impl Rooms {
                 let text = "Sign in to Infinity first.".into();
                 self.events.push_back(Event::Pass { server, error: code::SIGNED_OUT, text });
             }
-        } else if first {
+        } else if another {
             for server in &self.awaited {
                 self.passes.get(server, now.at);
             }
@@ -557,6 +562,13 @@ impl Rooms {
 
     /// A pass came. Gives the account's id.
     pub fn pass(&mut self, place: &str, token: &str, now: Now) -> Option<String> {
+        if let Some(me) = &self.me
+            && let Some(of) = crate::token::account_of(token).filter(|of| *of != me.id)
+        {
+            // Asked for before another player signed in. Theirs is on its way.
+            self.passes.later(place, now.at);
+            return Some(of);
+        }
         let (id, behind) = self.passes.put(place, token, now.at, now.unix)?;
         self.behind = behind;
         if self.awaited.remove(place) {

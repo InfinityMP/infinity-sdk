@@ -244,6 +244,10 @@ fn unknown_there(apps: &Value, game: &str, address: &str, key: &SigningKey, secr
             .as_str()
             .filter(|a| !a.eq_ignore_ascii_case(address))
             .map(|a| format!("the records server of the app {game} is {a}, and this one runs as {address}: nobody gets a pass for it")),
+        // The list says which records server a public app has, and not that of one in test.
+        ("test", "none") => Some(format!(
+            "the app {game} has no servers: nobody gets a pass, unless this is the records server on the app's page"
+        )),
         (_, "none") => Some(format!(
             "the app {game} has no servers, so nobody gets a pass: its developer changes that on the app's page"
         )),
