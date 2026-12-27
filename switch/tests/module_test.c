@@ -85,7 +85,10 @@ static int seat_busy, seats_taken, seats_kept, signed_in;
 #define LIST_TAIL "],\"kind\":\"server\"}"
 #define OTHER_OFFICIAL "{\"endpoint\":\"https://second.test.invalid:44300\",\"official\":true,\"players\":2}"
 static const char *listed = LIST_HEAD IMPOSTOR "," OFFICIAL "," COMMUNITY LIST_TAIL, *list_status = "200 OK";
-static _Bool list_down, list_in_pieces;
+#define UNKNOWN "{\"error\":{\"code\":\"UNKNOWN_GAME\",\"message\":\"Beholder doesn't list this game\"}}"
+static const char *list_raw;  // all that the directory's host sends, in place of an answer made from the two above
+static _Bool list_down, list_in_pieces, list_closes;  // `list_closes`: it says goodbye after that, and doesn't just break off
+static u32 web_piece = 1000;  // the most that comes at once
 static int list_asked;
 static const char *pass_uid = UID, *game_server = "203.0.113.20:44300", *game_authority = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n";
 static const char *seats_host = "\r\nHost: " OFFICIAL_HOST "\r\n", *pass_for = "\r\n\r\n{\"aud\":\"" INF_SERVER_ADDRESS "\"}";
@@ -118,7 +121,9 @@ static void answer_request(void) {
     if (web_site == &directory) {
         list_asked++;
         CHECK(skip(r, "GET /v2/" INF_APP "/listings HTTP/1.1\r\nHost: list.test.invalid\r\n") && !contains(r, "Authorization") && !contains(r, "TestPlayer") && !contains(r, KEY));
-        answer(list_status, listed);
+        if (!list_raw) { answer(list_status, listed); return; }
+        Text raw = text_in(web_answer, sizeof web_answer);
+        add(&raw, list_raw), web_answered = raw.size;
     } else if (!contains(r, at_seats ? seats_host : "\r\nHost: id.test.invalid\r\n")) answer("421 Misdirected Request", "{}");
     else if (!at_seats && skip(r, "POST /identity/v1/presence HTTP/1.1\r\n")) {
         if (!contains(r, "\r\n\r\n{\"name\":\"TestPlayer\",\"pin\":\"" KEY "\"}")) { answer("401 Unauthorized", "{\"error\":{\"code\":\"PIN_WRONG\"}}"); return; }
@@ -174,8 +179,8 @@ static int web_read(char *to, u32 room) {
     if (web_gone || web_down) return -1;
     if (!web_answered) web_calls++, answer_request();
     u32 n = 0;
-    for (; n < 1000 && n < room && web_told < web_answered; n++) to[n] = web_answer[web_told++];
-    return n ? (int)n : -1;
+    for (; n < web_piece && n < room && web_told < web_answered; n++) to[n] = web_answer[web_told++];
+    return n ? (int)n : list_closes && web_site == &directory ? 0 : -1;
 }
 static void copy_name(const char *name) {
     u32 i = 0;
@@ -522,6 +527,22 @@ static void lists(void) {
     }
 }
 
+// The one refusal that means something: the directory's own, that it has no such game.
+static void refusals(void) {
+    static const char *const yes[] = {UNKNOWN, " {\r\n \"error\" : { \"message\" : \"x\", \"more\":[{}], \"code\" : \"UNKNOWN_GAME\" } , \"x\" : 1 }\n", "{\"error\":{\"code\":\"UNKNOWN_GAME\"}}"};
+    static const char *const no[] = {"", " ", "{}", "[]", "null", "404", "\"UNKNOWN_GAME\"", "UNKNOWN_GAME", "<html>UNKNOWN_GAME</html>", "<html>" UNKNOWN "</html>", UNKNOWN "x", UNKNOWN UNKNOWN, "[" UNKNOWN "]",
+        "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"UNKNOWN_GAME\"}}", "{\"error\":{\"code\":\"UNKNOWN_GAMES\"}}", "{\"error\":{\"code\":\"UNKNOWN_GAM\"}}", "{\"error\":{\"code\":\"unknown_game\"}}",
+        "{\"error\":{\"code\":[\"UNKNOWN_GAME\"]}}", "{\"error\":{\"x\":{\"code\":\"UNKNOWN_GAME\"}}}", "{\"error\":[{\"code\":\"UNKNOWN_GAME\"}]}", "{\"error\":\"UNKNOWN_GAME\"}", "{\"error\":null}",
+        "{\"code\":\"UNKNOWN_GAME\"}", "{\"x\":" UNKNOWN "}", "{\"error\":{\"message\":\"\\\",\\\"code\\\":\\\"UNKNOWN_GAME\"}}"};
+    for (u32 i = 0; i < sizeof yes / sizeof *yes; i++) CHECK(list_refuses(yes[i], "UNKNOWN_GAME"));
+    for (u32 i = 0; i < sizeof no / sizeof *no; i++) CHECK(!list_refuses(no[i], "UNKNOWN_GAME"));
+    char cut[sizeof UNKNOWN];
+    for (u32 size = 0; size < sizeof UNKNOWN - 1; size++) {
+        memcpy(cut, UNKNOWN, size), cut[size] = 0;
+        CHECK(!list_refuses(cut, "UNKNOWN_GAME"));
+    }
+}
+
 // Asks as the game does. Returns whether it got a token.
 static char got_token[sizeof pass_token];
 static _Bool ask_token(void) {
@@ -826,6 +847,8 @@ static void chosen_server(void) {
     listed = nobody, list_status = "503 Service Unavailable", choose("https://play.test.invalid:8460");
     CHECK(ask_token() && AT_PLAY);  // it can't say at the moment
     list_status = "404 Not Found", choose("https://play.test.invalid:8460");
+    CHECK(ask_token() && AT_PLAY);  // so can't whoever says this
+    listed = UNKNOWN, choose("https://play.test.invalid:8460");
     CHECK(!ask_token() && !playing.address[0] && !server.ip);  // it has no such game any more
     list_status = "200 OK";
     // A whole list without either: nowhere, whatever the app left. One that calls itself official is none.
@@ -896,6 +919,90 @@ static void chosen_server(void) {
     web_down = 0;
     official_at = INF_SERVER_IP;
 #endif
+    CHECK(ask_token() && AT_OFFICIAL);
+}
+
+// The app left a server, and the directory's host answers with a 404 or the like. Whether the game takes that for the directory's word
+// that it has no such game. If not, it signs in on that server.
+static _Bool taken_for_unknown(void) {
+    choose("https://play.test.invalid:8460");
+    const _Bool in = ask_token();
+    CHECK(list_asked == 1 && (in ? AT_PLAY : !playing.address[0] && !server.ip));
+    return !in;
+}
+static void unknown_game(void) {
+    static char text[60 * 1024];
+    const char *const all = listed;
+    to_play(), list_status = "404 Not Found";
+    // The directory's own word, in one piece or in many, and however little of it comes at once.
+    static const u32 pieces[] = {1, 2, 3, 7, 50, 1000};
+    static const char *const pages[] = {"<html><head><title>404 Not Found</title></head><body>UNKNOWN_GAME</body></html>\r\n", "404 page not found", "", "{}",
+                                        "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"no such listing (it expired or was withdrawn)\"}}"};
+    for (u32 i = 0; i < 2 * sizeof pieces / sizeof *pieces; i++) {
+        web_piece = pieces[i / 2], list_in_pieces = i & 1;
+        listed = UNKNOWN;
+        CHECK(taken_for_unknown());
+        for (u32 k = 0; k < sizeof pages / sizeof *pages; k++) { listed = pages[k]; CHECK(!taken_for_unknown()); }
+    }
+    web_piece = 1000, list_in_pieces = 0;
+    // The same words with another status aren't that.
+    static const char *const others[] = {"200 OK", "400 Bad Request", "403 Forbidden", "410 Gone", "429 Too Many Requests", "500 Internal Server Error", "502 Bad Gateway", "204 No Content"};
+    listed = UNKNOWN;
+    for (u32 i = 0; i < sizeof others / sizeof *others; i++) { list_status = others[i]; CHECK(!taken_for_unknown()); }
+    list_status = "404 Not Found";
+    // Broken off anywhere, also with a goodbye, it is no answer.
+    static char cut[400];
+    network_up = 0;  // (the log would be too long)
+    for (int i = 0; i < 2; i++) {
+        list_in_pieces = i, web_site = &directory, answer("404 Not Found", UNKNOWN), web_site = 0, list_in_pieces = 0;
+        const u32 size = web_answered;
+        CHECK(size < sizeof text);
+        memcpy(text, web_answer, size), text[size] = 0;
+        list_raw = text;
+        CHECK(size < sizeof cut && taken_for_unknown());
+        for (u32 k = 2; k < 2 * size; k++) {
+            memcpy(cut, text, k / 2), cut[k / 2] = 0;
+            list_raw = cut, list_closes = k & 1;
+            CHECK(!taken_for_unknown());
+        }
+        list_closes = 0;
+    }
+    network_up = 1;
+    // Without a length it is all that comes, if the other side says that this was all.
+    list_raw = "HTTP/1.1 404 Not Found\r\n\r\n" UNKNOWN;
+    CHECK(!taken_for_unknown());
+    list_closes = 1;
+    CHECK(taken_for_unknown());
+    static const char *const damaged[] = {"HTTP/1.1 404 Not Found\r\n\r\n", "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n" UNKNOWN, "HTTP/1.1 404 Not Found\r\nContent-Length: x\r\n\r\n" UNKNOWN,
+        "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n21\r\n{\"error\":{\"code\":\"UNKNOWN_GAME\"}}\r\nzz\r\n\r\n", "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n21\r\n{\"error\":{\"code\":\"UNKNOWN_GAME\"}}0\r\n\r\n",
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 40\r\n\r\n{\"error\":{\"code\":\"UNKNOWN_GAME\"}}", UNKNOWN};
+    for (u32 i = 0; i < sizeof damaged / sizeof *damaged; i++) { list_raw = damaged[i]; CHECK(!taken_for_unknown()); }
+    list_raw = "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n21\r\n{\"error\":{\"code\":\"UNKNOWN_GAME\"}}\r\n0\r\n\r\n";
+    CHECK(taken_for_unknown());  // (and that one is right)
+    list_raw = 0, list_closes = 0;
+    // One that is too long to be read whole, by a single character, and one that just fits.
+    for (u32 i = 0; i < 2; i++) {
+        Text t = text_in(text, sizeof text);
+        add(&t, UNKNOWN);
+        while (t.size < 40000) add_char(&t, ' ');
+        answer(list_status, text);
+        while (web_answered < sizeof ask_answer - i) add_char(&t, ' '), web_answered++;
+        listed = text;
+        answer(list_status, text);
+        CHECK(!t.full && web_answered == sizeof ask_answer - i && taken_for_unknown() == (int)i);
+    }
+    // The server that the directory gave to the game, and not to the app, stays as well. Without one there is nowhere to go, until the
+    // directory is back.
+    listed = all, list_status = "200 OK", to_official(), choose("");
+    CHECK(ask_token() && AT_OFFICIAL);
+#if INF_SIGN_IN == BY_SEAT
+    seat_lost = 1;
+#endif
+    listed = pages[0], list_status = "404 Not Found";
+    CHECK(ask_token() && AT_OFFICIAL && list_asked == 2);
+    choose("");
+    CHECK(!ask_token() && !playing.address[0] && !server.ip);
+    listed = all, list_status = "200 OK";
     CHECK(ask_token() && AT_OFFICIAL);
 }
 
@@ -1036,6 +1143,8 @@ static void logs(void) {
     CHECK(contains(sent_log, "server: the app left none, 0x202\n") && contains(sent_log, "server: what the app left is damaged\n") && contains(sent_log, "server: https://play.test.invalid:8460, as the app left it\n"));
     CHECK(contains(sent_log, "server: " INF_SERVER_ADDRESS ", as the directory says\n") && contains(sent_log, "server: the directory has none for this game\n") &&
           contains(sent_log, "server: no answer from the directory, and none is known\n") && !contains(sent_log, "impostor"));
+    CHECK(contains(sent_log, "login: directory -> 404\n") && contains(sent_log, "server: the directory doesn't know this game\n") &&
+          contains(sent_log, "server: that 404 isn't the directory's own, or not whole, so it is no answer\n"));
     CHECK(contains(sent_log, "name: n.app.nintendo.net -> refused\n") && contains(sent_log, "name: 10.0.0.7 -> as is\n") && contains(sent_log, " -> server 1\n"));
 #if INF_RELAY
     CHECK(times(sent_log, "relay: no answer from 203.0.113.9:3074, through the server from now on\n") == 1);
@@ -1059,7 +1168,7 @@ __declspec(dllexport) const char *run_tests(int *failed) {
     log_flush();
     CHECK(log_size && sent_log_size == log_size);
     log_settled = 1, active = 1;
-    login_files(), choices(), lists(), answers(), lookups(), account(), chosen_server(), names(), sockets(), game_tests(), others(), relays(), tls(), logs();
+    login_files(), choices(), lists(), refusals(), answers(), lookups(), account(), chosen_server(), unknown_game(), names(), sockets(), game_tests(), others(), relays(), tls(), logs();
     report[report_size] = 0;
     *failed = failures;
     return report;

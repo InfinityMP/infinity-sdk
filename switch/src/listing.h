@@ -104,3 +104,11 @@ static inline int list_says(const Listing *l, Choice *out) {
     *out = l->best;
     return LISTED;
 }
+
+// Whether a refusal has this code of the directory's own: {"error":{"code":"...","message":"..."}}, and nothing after it.
+static inline _Bool list_refuses(const char *s, const char *code) {
+    const char *v;
+    s = json_space(s);
+    if (*s != '{' || !(v = json_end(s)) || *json_space(v)) return 0;
+    return (v = json_field(s, "error")) && *v == '{' && (v = json_field(v, "code")) && *v == '"' && (v = skip(v + 1, code)) && *v == '"';
+}

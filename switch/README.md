@@ -104,8 +104,8 @@ a server can move, close or come back, and no patch has to change.
    the list.
 3. If the list has neither, or the directory doesn't know your app any more, nobody can sign in. A game that is on a server already
    isn't cut off. By itself it never picks a community server.
-4. Without a good answer, because the directory can't be reached or is too busy, the game stays with the last server that it
-   named, to the app or to the game.
+4. Without a good answer, because the directory can't be reached, is too busy, or something in front of it answers in its place, the
+   game stays with the last server that it named, to the app or to the game.
 
 A server is official because the directory marks it so, which takes your app's secret. What a server writes about itself doesn't
 count, even if it says "official".

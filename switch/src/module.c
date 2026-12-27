@@ -303,6 +303,19 @@ static void write_request(Text *t, const Site *site, const char *method, const c
     add(t, "Content-Length: "), add_number(t, length, 10, 1), add(t, "\r\n\r\n"), add(t, body);
 }
 
+// Reads on until the whole answer is here; `got` bytes of it are in ask_answer already. 1: its body stands there now, ending with a
+// zero. Anything else: it broke off, is too long, or is no answer.
+static int read_on(u32 *got, WebAnswer *a) {
+    int whole = read_answer(ask_answer, *got, 0, a);
+    for (int n = 1; n > 0 && !whole;) {
+        n = *got < sizeof ask_answer - 1 ? web_read(ask_answer + *got, sizeof ask_answer - 1 - *got) : -1;
+        if (n > 0) *got += (u32)n;
+        ask_answer[*got] = 0;
+        if (n >= 0) whole = read_answer(ask_answer, *got, !n, a);
+    }
+    return whole;
+}
+
 // One request. Returns the HTTP status, 0 without a whole answer; ask_answer gets the answer's body. `path` starts with "/".
 static int ask(const Site *site, const char *method, const char *path, const char *bearer, const char *body) {
     static char request[2400];
@@ -312,14 +325,8 @@ static int ask(const Site *site, const char *method, const char *path, const cha
     for (int i = 0; i < 2 && !t.full; i++) {
         const _Bool kept = web_site == site;
         u32 got = 0;
-        int whole = 0;
         if (!kept && !web_open(site)) break;
-        for (int n = web_write(request, t.size) ? 1 : -1; n > 0 && !whole;) {
-            n = got < sizeof ask_answer - 1 ? web_read(ask_answer + got, sizeof ask_answer - 1 - got) : -1;
-            if (n > 0) got += (u32)n;
-            ask_answer[got] = 0;
-            if (n >= 0) whole = read_answer(ask_answer, got, !n, &a);
-        }
+        const int whole = web_write(request, t.size) ? read_on(&got, &a) : -1;
         if (whole != 1) a.status = 0;
         if (whole != 1 || a.close) web_close();
         if (whole == 1 || got || !kept) break;  // a connection that was idle may be gone by now: once more on a new one
@@ -358,9 +365,13 @@ static int ask_list(Choice *out) {
         for (; at < got; at++) if (body_has(&body, ask_answer[at])) list_char(&list, ask_answer[at]);
         got = 0;
     }
+    // Only the directory itself can say that it has no such game (any more). A 404 of anybody else, such as a proxy while the directory
+    // is being replaced, is no answer.
+    const _Bool unknown = a.status == 404 && read_on(&got, &a) == 1 && list_refuses(ask_answer, "UNKNOWN_GAME");
     web_close();
     log_ask("directory", a.status);
-    return a.status == 404 ? LISTED_NONE : list_says(&list, out);  // 404: it has no such game (any more)
+    if (a.status == 404) LOG(put(unknown ? "server: the directory doesn't know this game" : "server: that 404 isn't the directory's own, or not whole, so it is no answer"));
+    return unknown ? LISTED_NONE : list_says(&list, out);
 }
 
 // Asks the directory where the game's servers are now. The one that the app left stays while it is listed, else it is an official

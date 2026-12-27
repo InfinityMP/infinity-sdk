@@ -164,11 +164,13 @@ def chain(folder: Path, name: str, hosts: list[str], root: tuple | None = None) 
 
 class Front:
     """An HTTPS server that keeps its connections open and passes requests for IDENTITY and DIRECTORY on to infinity-dev, whose
-    directory knows no secrets: `official` are the servers that it is to call so, and `hidden` those that it is to leave out."""
+    directory knows no secrets: `official` are the servers that it is to call so, and `hidden` those that it is to leave out.
+    `instead`: what somebody else answers in the directory's place, a status and a page. `unknown`: the directory is asked for a game
+    that it doesn't know."""
 
     def __init__(self, certificate: Path, versions: tuple = ()) -> None:
         front = self
-        self.requests, self.break_off, self.official, self.hidden = [], False, set(), set()
+        self.requests, self.break_off, self.official, self.hidden, self.instead, self.unknown = [], False, set(), set(), None, False
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version, timeout = "HTTP/1.1", 30
@@ -187,8 +189,10 @@ class Front:
                 to = {IDENTITY: INFINITY, DIRECTORY: BEHOLDER}.get(self.headers.get("Host"))
                 if not to:
                     return self.send_error(421)
+                if to == BEHOLDER and front.instead:
+                    return self.send_error(*front.instead)
                 c = http.client.HTTPConnection("127.0.0.1", int(to.rpartition(":")[2]), timeout=10)
-                c.request(self.command, self.path, body or None, {k: v for k, v in self.headers.items() if k in ("Authorization", "Content-Type")})
+                c.request(self.command, "/v2/no-such-game/listings" if to == BEHOLDER and front.unknown else self.path, body or None, {k: v for k, v in self.headers.items() if k in ("Authorization", "Content-Type")})
                 r = c.getresponse()
                 data = r.read()
                 if to == BEHOLDER and r.status == 200:
@@ -244,6 +248,12 @@ def load(folder: Path, settings: str, authorities: bytes) -> ctypes.CDLL:
 def look(dll: ctypes.CDLL, path: str, who: int = 0) -> tuple[int, bytes]:
     body = ctypes.c_char_p()
     return dll.fetch(who, path.encode(), ctypes.byref(body)), body.value or b""
+
+
+def unknown_game(dll: ctypes.CDLL) -> bool:
+    """Whether the directory refuses a game that it doesn't know with the words that the module looks for (list_refuses)."""
+    status, body = look(dll, "/v2/no-such-game/listings", 2)
+    return status == 404 and json.loads(body)["error"]["code"] == "UNKNOWN_GAME"
 
 
 def ask(path: str, body: dict, bearer: str = "") -> dict:
@@ -311,6 +321,7 @@ def main() -> int:
         check(status == 200 and b'"publicKey"' in body, f"{config.INFINITY} answers with its keys")
         status, body = look(dll, "/v2/games", 2)
         check(status == 200 and body.startswith(b"{"), f"{config.DIRECTORY} answers too")
+        check(unknown_game(dll), "and says in its own words that it doesn't know a game")
         check("as built in" not in dll.log_lines().decode(), "a name server gave their addresses")
         net.clock = lambda: 0
         check(look(dll, "/identity/v1/keys")[0] == 0, "with a wrong clock it is refused")
@@ -403,6 +414,17 @@ def main() -> int:
         net.names[DIRECTORY] = AT_DIRECTORY
         check(say_to(f"pass {dll.play(login).decode()}", PORT + 1) == f"in {PLAYER}", "without the directory it is the server that the app left")
         net.places[AT_DIRECTORY] = right
+        dll.choose(keep)
+        front.instead = 404, "Not Found"
+        check(say_to(f"pass {dll.play(login).decode()}", PORT + 1) == f"in {PLAYER}", "nor does a 404 of somebody else in the directory's place change that")
+        front.instead = None
+        check("that 404 isn't the directory's own" in dll.log_lines().decode() and unknown_game(dll), "the log says so, and the directory's own 404 has its code")
+        dll.choose(keep)
+        front.unknown = True
+        check(dll.play(login) == b"" and "the directory doesn't know this game" in dll.log_lines().decode(), "when the directory itself says that it has no such game, nobody signs in")
+        front.unknown = False
+        dll.choose(keep)
+        dll.play(login)
         net.names.pop(OTHER)
         check(say_to(f"pass {dll.play(login).decode()}", PORT + 1) == f"in {PLAYER}", "no name server knows it any more: it is where it was")
         dll.choose(keep)
