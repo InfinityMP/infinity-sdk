@@ -8,7 +8,7 @@
 //!   up at a room's door;
 //! - and, for a game that asked for them, one makes the keys of servers' own accounts, which takes a moment.
 
-use crate::account::{Secret, name_ok};
+use crate::account::{DIR_VAR, Secret, name_ok};
 use crate::app::AppKey;
 use crate::http::{Http, Method, QUICK, Reply};
 use crate::line::random;
@@ -85,7 +85,8 @@ impl Settings {
             identity: set("INFINITY_IDENTITY").unwrap_or_else(|| IDENTITY.into()),
             beholder: set("INFINITY_BEHOLDER").unwrap_or_else(|| BEHOLDER.into()),
             records: set("INFINITY_RECORDS").unwrap_or_default(),
-            accounts: None,
+            // A PS5 title has no folder that games share, unless something says where one is.
+            accounts: (cfg!(target_vendor = "sie") && set(DIR_VAR).is_none()).then(|| folder.into()),
             force_relay: set("INFINITY_FORCE_RELAY").as_deref() == Some("1"),
             leave_invitations: false,
             play: set("INFINITY_PLAY"),

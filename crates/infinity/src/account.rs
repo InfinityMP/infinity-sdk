@@ -133,7 +133,8 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     if !meta.is_file() || meta.len() > MAX {
         return Err("the account file is not a plain file of the expected size".into());
     }
-    #[cfg(unix)]
+    // A PS5 has one user, and the drive a title keeps its data on may have no owners and modes.
+    #[cfg(all(unix, not(target_vendor = "sie")))]
     {
         use std::os::unix::fs::MetadataExt;
         // SAFETY: geteuid has no preconditions.

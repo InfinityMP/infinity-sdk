@@ -10,11 +10,21 @@
  * find is dlsym itself; on Windows, a function of yours around GetProcAddress:
  *     void *find(void *library, const char *name) { return (void *)GetProcAddress((HMODULE)library, name); }
  *
- * A mod that is loaded again while the game runs can keep its Infinity * and the library, and load them here again. */
+ * A mod that is loaded again while the game runs can keep its Infinity * and the library, and load them here again.
+ *
+ * Where a program can load nothing, as on the PS5 (ps5/README.md), the library is linked into it: define INFINITY_LINKED,
+ * and the same code works. infinity_load then says 1, whatever it is given. */
 #ifndef INFINITY_LOAD_H
 #define INFINITY_LOAD_H
 
 #include "infinity.h"
+
+#ifdef INFINITY_LINKED
+static inline int infinity_load(void *library, void *(*find)(void *library, const char *name)) {
+    (void)library, (void)find;
+    return 1;
+}
+#else
 
 #define INFINITY_FUNCTIONS(F) \
     F(open) F(close) F(version) F(poll) \
@@ -85,4 +95,5 @@ static int infinity_load(void *library, void *(*find)(void *library, const char 
 #define infinity_scores_ask infinity_loaded.scores_ask
 #define infinity_scores infinity_loaded.scores
 
+#endif /* INFINITY_LINKED */
 #endif

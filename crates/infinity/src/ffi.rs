@@ -1095,6 +1095,9 @@ mod tests {
                  InfinityConfig c = {sizeof c};\n\
                  return infinity_load(library, find) && infinity_open(&c, out) == INFINITY_OK; }\n";
         compiles("loader", c);
+        // And where the library is linked in: the same code, with the functions themselves.
+        let itself = "int (*itself)(const InfinityConfig *, Infinity **) = infinity_open;\n";
+        compiles("linked", &format!("#define INFINITY_LINKED 1\n{c}{itself}"));
     }
 
     #[test]

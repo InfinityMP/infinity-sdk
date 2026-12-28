@@ -41,6 +41,7 @@ PARTS = {
 SYSTEM = {   # for every part, once; http only for update
     "windows": {"sources": ["src/os_win.c"], "http": ["src/http_win.c"], "link": ["-lwinhttp"]},
     "linux": {"sources": ["src/os_posix.c"], "http": ["src/http_posix.c"], "link": ["-lpthread", "-ldl"]},
+    "ps5": {"sources": ["src/os_ps5.c"], "http": [], "link": ["-lSceSystemService"]},   # for "page" alone
 }
 UPDATER = ["updater/updater.c", "updater/upd_crypto.c", "updater/upd_zip.c", "updater/upd_semver.c"]
 UPDATER_LINK = ["-lwinhttp", "-lshell32", "-luser32", "-lgdi32", "-lntdll"]

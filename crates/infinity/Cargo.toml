@@ -44,3 +44,7 @@ cc = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[lints.rust]
+# The PS5's (ps5/x86_64-sie-ps5.json)
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_vendor, values("sie"))'] }

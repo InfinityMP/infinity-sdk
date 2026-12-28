@@ -9,7 +9,7 @@ build, or leave them.
 | [`infinity_update.h`](include/infinity_update.h) | Finds your newer release on GitHub and installs it, with a small updater program that ships in your mod's folder | `src/update.c`, `src/json.c`, `updater/upd_semver.c`, `src/http_win.c` or `src/http_posix.c` |
 | [`infinity_report.h`](include/infinity_report.h) | "Found a bug?": one zip on the player's Desktop with your logs, without their secrets, and your issue form filled in | `src/report.c`, `src/zip_write.c` |
 
-With any of them, once: `src/os_win.c` or `src/os_posix.c` (link `pthread` and `dl`). `src/http_win.c` links `winhttp`. They need gcc, clang or Zig,
+With any of them, once: `src/os_win.c` or `src/os_posix.c` (link `pthread` and `dl`). On the PS5, the account page alone, with `src/os_ps5.c`. `src/http_win.c` links `winhttp`. They need gcc, clang or Zig,
 not Microsoft's compiler; their headers work with any, and in C++. `infinity_update.h` and `infinity_report.h` don't need an
 Infinity account or anything else of the SDK.
 

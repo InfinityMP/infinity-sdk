@@ -46,6 +46,7 @@ fn device() -> &'static str {
     let deck = || std::fs::read_to_string("/etc/os-release").is_ok_and(|t| t.contains("ID=steamos"));
     match () {
         _ if cfg!(windows) => "Windows PC",
+        _ if cfg!(target_vendor = "sie") => "PlayStation 5",
         _ if deck() => "Steam Deck",
         _ => "Linux PC",
     }

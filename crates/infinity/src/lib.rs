@@ -28,6 +28,7 @@ pub mod signin;
 pub mod social;
 pub mod token;
 
+use std::fs::TryLockError;
 use std::sync::Arc;
 
 /// Infinity's Identity service, and its list of rooms and servers. A game's leaderboards are its own server's.
@@ -93,6 +94,11 @@ impl Default for Log {
 pub(crate) fn lock_file(file: &std::fs::File) -> bool {
     (0..6).any(|n| {
         std::thread::sleep(std::time::Duration::from_millis(if n == 0 { 0 } else { 20 }));
-        file.try_lock().is_ok()
+        match file.try_lock() {
+            Ok(()) => true,
+            // A PS5 runs a title once, and the drive its data is on may have no locks.
+            Err(TryLockError::Error(_)) => cfg!(target_vendor = "sie"),
+            Err(TryLockError::WouldBlock) => false,
+        }
     })
 }
