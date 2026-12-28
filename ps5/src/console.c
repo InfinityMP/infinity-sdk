@@ -224,6 +224,17 @@ int infinity_ps5_setsockopt(int s, int level, int what, const void *value, sockl
     return r;
 }
 
+/* Whether calls on a socket wait: FIONBIO, or else the console's own SO_NBIO. */
+int infinity_ps5_ioctl(int fd, unsigned long what, ...) {
+    va_list ap;
+    va_start(ap, what);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    int r = ioctl(fd, what, arg);
+    if (r < 0 && what == FIONBIO) r = setsockopt(fd, SOL_SOCKET, 0x1200 /* SO_NBIO */, arg, sizeof(int));
+    return r;
+}
+
 /* On a socket fcntl is refused here: a second descriptor comes from dup, and FIONBIO turns waiting on and off. */
 int infinity_ps5_fcntl(int fd, int what, ...) {
     va_list ap;
@@ -235,7 +246,7 @@ int infinity_ps5_fcntl(int fd, int what, ...) {
     if (what == F_DUPFD_CLOEXEC) return dup(fd);
     if (what == F_SETFL) {
         int on = !!(arg & O_NONBLOCK);
-        return ioctl(fd, FIONBIO, &on);
+        return infinity_ps5_ioctl(fd, FIONBIO, &on);
     }
     return r;
 }
@@ -291,10 +302,9 @@ int infinity_ps5_stat(const char *path, struct stat12 *out) {
     struct stat s;
     return to12(stat(path, &s), &s, out);
 }
-int infinity_ps5_lstat(const char *path, struct stat12 *out) {
-    struct stat s;
-    return to12(lstat(path, &s), &s, out);
-}
+/* A title is refused lstat (EPERM, whether the file is there or not), and may call stat. It can make no symbolic links, so
+ * there is none that stat would follow unnoticed. */
+int infinity_ps5_lstat(const char *path, struct stat12 *out) { return infinity_ps5_stat(path, out); }
 int infinity_ps5_fstat(int fd, struct stat12 *out) {
     struct stat s;
     return to12(fstat(fd, &s), &s, out);

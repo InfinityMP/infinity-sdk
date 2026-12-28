@@ -32,7 +32,8 @@ __doc__ = __doc__.replace("{rust}", ".".join(map(str, RUST)))
 
 # The library's calls that go to src/console.c, which says why for each
 REDIRECT = ["getrandom", "arc4random_buf", "getaddrinfo", "freeaddrinfo", "gai_strerror", "_umtx_op", "clock_nanosleep",
-            "pthread_setname_np", "socket", "setsockopt", "fcntl", "rename", "stat", "lstat", "fstat", "getcwd", "realpath"]
+            "pthread_setname_np", "socket", "setsockopt", "fcntl", "ioctl", "rename", "stat", "lstat", "fstat", "getcwd",
+            "realpath"]
 SHIM = {name: "infinity_ps5_" + name.lstrip("_") for name in REDIRECT}
 # FreeBSD 12 changed these, and the console has the older ones. console.c has its own answer for the three stats; the library
 # uses none of the rest today
@@ -109,7 +110,7 @@ def check(sdk: Path, nm: Path, lib: Path) -> None:
         fail(f"not in the library: {', '.join(gone)}")
     if wrong := sorted(wants & set(REDIRECT)):
         # console.c itself calls some of them, on purpose
-        own = {"fcntl", "rename", "setsockopt", "socket", "_umtx_op", "stat", "lstat", "fstat"}
+        own = {"fcntl", "ioctl", "rename", "setsockopt", "socket", "_umtx_op", "stat", "fstat"}
         if wrong := sorted(set(wrong) - own):
             fail(f"still asked of the title: {', '.join(wrong)}")
     exported = set()

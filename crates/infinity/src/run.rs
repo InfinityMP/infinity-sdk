@@ -312,11 +312,12 @@ impl Infinity {
         let (a, b, c, d, e) = (shared.clone(), shared.clone(), shared.clone(), shared.clone(), shared);
         let theirs = session.clone();
         let list = RecordsList::new(s.log.clone(), session.http().clone(), &beholder, &a.game);
+        let log = s.log.clone();
         let spawn =
             |name: &str, run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(run);
         let mut all = vec![
             spawn("infinity-net", Box::new(move || net(&a, &jobs))),
-            spawn("infinity-beholder", Box::new(move || ask_beholder(&b, &todo, &beholder))),
+            spawn("infinity-beholder", Box::new(move || ask_beholder(&b, &todo, &beholder, &log))),
             spawn(
                 "infinity-identity",
                 Box::new(move || {
@@ -751,9 +752,11 @@ fn own_address() -> Option<Ipv4Addr> {
 }
 
 /// A piece of Beholder's work, on the network.
-fn run_job(http: &Http, base: &str, job: Job, wait: Duration) -> Done {
+fn run_job(http: &Http, base: &str, job: Job, wait: Duration, network: &dyn Fn(Option<&str>)) -> Done {
     let ask = |method, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>| -> Result<Value, String> {
-        match http.send(method, &format!("{base}/v2/{path}"), headers, body, wait) {
+        let answer = http.send(method, &format!("{base}/v2/{path}"), headers, body, wait);
+        network(answer.as_ref().err().map(String::as_str));
+        match answer {
             Ok(r) if r.ok() => Ok(r.body),
             Ok(r) => Err(r.code()),
             Err(e) => Err(format!("network: {e}")),
@@ -814,14 +817,21 @@ fn run_job(http: &Http, base: &str, job: Job, wait: Duration) -> Done {
 }
 
 /// Beholder's thread. It ends when nobody can ask any more.
-fn ask_beholder(shared: &Shared, jobs: &Receiver<Job>, base: &str) {
+fn ask_beholder(shared: &Shared, jobs: &Receiver<Job>, base: &str, log: &Log) {
     let http = Http::default();
+    // The player is only told that Infinity cannot be reached. Why is in the log, once until it answers.
+    let away = std::cell::Cell::new(false);
+    let network = |why: Option<&str>| {
+        if let (false, Some(why)) = (away.replace(why.is_some()), why) {
+            log.line(&format!("Beholder does not answer: {why}"));
+        }
+    };
     for job in jobs {
         let stop = shared.lock().stop;
         if stop && !matches!(job, Job::Withdraw { .. }) {
             continue;
         }
-        let done = run_job(&http, base, job, if stop { GOODBYE } else { BEHOLDER_WAIT });
+        let done = run_job(&http, base, job, if stop { GOODBYE } else { BEHOLDER_WAIT }, &network);
         shared.lock().rooms.done(done, shared.now());
         shared.net.notify_all();
     }

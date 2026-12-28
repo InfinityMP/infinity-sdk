@@ -24,7 +24,7 @@ enum { CTL_KERN = 1, KERN_ARND = 37, F_DUP = F_DUPFD_CLOEXEC };
 #endif
 
 /* ---- the console: what it refuses now */
-static int no_sysctl, no_urandom, stuck_rdrand, no_cloexec, no_replace, no_second_rename;
+static int no_sysctl, no_urandom, stuck_rdrand, no_cloexec, no_replace, no_second_rename, no_fionbio, nbio;
 static int asked_sysctl, asked_rdrand, most_sysctl, umtx_calls;
 static struct timespec umtx_time;
 static uintptr_t umtx_size;
@@ -63,6 +63,7 @@ static int fake_socket(int family, int type, int protocol) {
 }
 static int fake_setsockopt(int s, int level, int what, const void *value, socklen_t size) {
     if (what == SO_NOSIGPIPE) return errno = ENOPROTOOPT, -1;
+    if (what == 0x1200) return nbio = *(const int *)value, 0;
     return setsockopt(s, level, what, value, size);
 }
 static int fake_fcntl(int fd, int what, long arg) {
@@ -71,6 +72,12 @@ static int fake_fcntl(int fd, int what, long arg) {
     if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n)) return errno = EACCES, -1;
     return fcntl(fd, what, arg);
 }
+static int fake_ioctl(int fd, unsigned long what, void *arg) {
+    if (no_fionbio && what == FIONBIO) return errno = EACCES, -1;
+    return ioctl(fd, what, arg);
+}
+/* console.c is not to call it: what it would get */
+__attribute__((unused)) static int fake_lstat(const char *path, struct stat *out) { return (void)path, (void)out, errno = EPERM, -1; }
 static int renames;
 static int fake_rename(const char *from, const char *to) {
     renames++;
@@ -98,6 +105,8 @@ static int sceNetResolverDestroy(int id) { return resolvers--, id == 4 ? 0 : -1;
 #define setsockopt fake_setsockopt
 #define fcntl fake_fcntl
 #define rename fake_rename
+#define ioctl fake_ioctl
+#define lstat fake_lstat
 #include "../src/console.c"
 #undef sysctl
 #undef open
@@ -105,6 +114,8 @@ static int sceNetResolverDestroy(int id) { return resolvers--, id == 4 ? 0 : -1;
 #undef setsockopt
 #undef fcntl
 #undef rename
+#undef ioctl
+#undef lstat
 
 /* ---- */
 static int failed, done;
@@ -181,6 +192,10 @@ static void sockets(void) {
     CHECK(infinity_ps5_setsockopt(s, SOL_SOCKET, 9999, &on, sizeof on) == -1);
     CHECK(!infinity_ps5_fcntl(s, F_SETFL, O_NONBLOCK));
     CHECK(recv(s, &c, 1, 0) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    no_fionbio = 1;
+    CHECK(!infinity_ps5_ioctl(s, FIONBIO, &on) && nbio == 1);
+    CHECK(!infinity_ps5_fcntl(s, F_SETFL, 0) && nbio == 0);
+    no_fionbio = 0;
     int two = infinity_ps5_fcntl(s, F_DUP, 0);
     CHECK(two >= 0 && two != s);
     CHECK(infinity_ps5_socket(-1, SOCK_DGRAM, 0) == -1);
@@ -220,6 +235,7 @@ static void files(const char *dir) {
     CHECK(is.ino == real.st_ino && is.uid == real.st_uid && is.mtim.tv_sec == real.st_mtim.tv_sec && is.blocks == real.st_blocks);
     CHECK(!infinity_ps5_lstat(to, &is) && is.size == 3 && !infinity_ps5_fstat(fd, &is) && is.size == 3);
     CHECK(infinity_ps5_stat("/nowhere/a", &is) == -1 && errno == ENOENT);
+    CHECK(infinity_ps5_lstat("/nowhere/a", &is) == -1 && errno == ENOENT); /* no account yet: not "refused" */
     close(fd);
     CHECK(infinity_ps5_rename("/nowhere/a", "/nowhere/b") == -1 && errno == ENOENT);
 }
