@@ -94,6 +94,25 @@ int main(void) {
     memset(a.url, 'a', sizeof a.url - 1), memcpy(a.url, "https://", 8);
     draw(&a, NULL);
     assert(HAS("qr ") && opened == 2 && HAS("Open in the browser"));   // a sign-in this page did not start: only when pressed
+    // a console: the phone is the only way. No browser, no button for one, also for a sign-in that this page started
+    ui.phone = 1, squares = 0;
+    memset(&a, 0, sizeof a), a.size = sizeof a;
+    assert(draw(&a, "infinity.sign_in") == INFINITY_PAGE_SIGN_IN);
+    a.state = INFINITY_SIGN_IN_OPEN;
+    assert(draw(&a, NULL) == INFINITY_PAGE_NOTHING && HAS("heading |Sign in with your phone") && HAS("busy |Getting a code..."));
+    strcpy(a.code, "K7Q2-M9XD"), strcpy(a.url, "https://id.example.net/s?code=K7Q2-M9XD");
+    draw(&a, "infinity.open");
+    assert(!strcmp(seen, "heading |Sign in with your phone\n"
+                         "text normal|1. Point your phone's camera at this QR code.\n"
+                         "qr |\n"
+                         "text normal|2. Finish signing in there. Your phone shows this code too:\n"
+                         "heading |K7Q2-M9XD\n"
+                         "busy |Waiting for your phone. This page goes on by itself.\n"
+                         "button infinity.cancel|Cancel\n") && opened == 2 && squares >= 21);
+    assert(draw(&a, "infinity.cancel") == INFINITY_PAGE_CANCEL);
+    ui.qr = NULL, draw(&a, NULL), ui.qr = qr;
+    assert(HAS("1. Open this address on your phone:\ntext normal|https://id.example.net/s?code=K7Q2-M9XD") && opened == 2);
+    ui.phone = 0;
     // it failed: why, and the button again
     memset(&a, 0, sizeof a), a.size = sizeof a, strcpy(a.message, "The sign-in was cancelled.");
     for (int i = 0; i < 2; i++) {   // the same words again are an answer too

@@ -36,7 +36,8 @@ static void open_page(const InfinityPageUi *ui, const char *url) {
     else infp_os_open_url(url);
 }
 
-static void phone(const InfinityPageUi *ui, const char *url) {
+// Draws the QR code of url; 0 when the page has none to draw.
+static int qr(const InfinityPageUi *ui, const char *url) {
     if (strcmp(g.qr_of, url) != 0) {
         uint8_t code[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION_MAX)], work[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION_MAX)];
         snprintf(g.qr_of, sizeof g.qr_of, "%s", url);
@@ -48,7 +49,11 @@ static void phone(const InfinityPageUi *ui, const char *url) {
             g.qr_size = (uint32_t)size;
         }
     }
-    if (ui->qr && g.qr_size) {
+    return ui->qr && g.qr_size;
+}
+
+static void phone(const InfinityPageUi *ui, const char *url) {
+    if (qr(ui, url)) {
         ui->text(ui->user, INFINITY_TONE_DIM, tr(ui, "infinity.scan", "On your phone? Scan this."));
         ui->qr(ui->user, g.qr, g.qr_size);
     } else {
@@ -77,7 +82,30 @@ static int signed_out(const InfinityPageUi *ui, const InfinityAccount *a) {
     return INFINITY_PAGE_SIGN_IN;
 }
 
+// (a console: nothing opens there, so the phone is the page and not an aside of it)
+static int on_the_phone(const InfinityPageUi *ui, const InfinityAccount *a) {
+    ui->heading(ui->user, tr(ui, "infinity.phone_title", "Sign in with your phone"));
+    if (!a->url[0]) {
+        ui->busy(ui->user, tr(ui, "infinity.getting_code", "Getting a code..."));
+        return cancel(ui);
+    }
+    g.started = 0;
+    if (qr(ui, a->url)) {
+        ui->text(ui->user, INFINITY_TONE_NORMAL, tr(ui, "infinity.phone_scan", "1. Point your phone's camera at this QR code."));
+        ui->qr(ui->user, g.qr, g.qr_size);
+    } else {
+        ui->text(ui->user, INFINITY_TONE_NORMAL, tr(ui, "infinity.phone_open", "1. Open this address on your phone:"));
+        ui->text(ui->user, INFINITY_TONE_NORMAL, a->url);
+    }
+    ui->text(ui->user, INFINITY_TONE_NORMAL, tr(ui, "infinity.phone_finish", "2. Finish signing in there. Your phone shows this code too:"));
+    ui->heading(ui->user, a->code);
+    if (a->message[0]) ui->text(ui->user, INFINITY_TONE_WARN, a->message);
+    ui->busy(ui->user, tr(ui, "infinity.phone_waiting", "Waiting for your phone. This page goes on by itself."));
+    return cancel(ui);
+}
+
 static int in_the_browser(const InfinityPageUi *ui, const InfinityAccount *a) {
+    if (ui->phone) return on_the_phone(ui, a);
     ui->heading(ui->user, tr(ui, "infinity.welcome", "Welcome to Infinity!"));
     if (!a->url[0]) {
         ui->busy(ui->user, tr(ui, "infinity.getting_code", "Getting a code..."));

@@ -52,6 +52,10 @@ typedef struct InfinityPageUi {
     void (*play)(void *user);                                                   /* a Play button for who is signed in */
     void (*more)(void *user);                                                   /* your own lines, under a signed-in player */
     const char *(*translate)(void *user, const char *key, const char *english); /* the text of key in parts/texts, or english */
+    /* 1: the player signs in on a phone (a console, whose own browser nobody wants to type in). The page never opens a browser
+     * and has no button for one: it shows the QR code first, what to do in two steps, and that it waits. Draw the QR code large
+     * then, for someone who sits away from the screen. */
+    uint32_t phone;
 } InfinityPageUi;
 
 /* What the page wants done: infinity_page does it. */

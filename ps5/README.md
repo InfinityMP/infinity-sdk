@@ -39,7 +39,8 @@ As on a PC, and with the same App ID: an app is the game, on whatever it runs. W
   players sign in to each one. Give it a folder that an update of your title leaves alone, and never put that file in a log or a
   bug report. `INFINITY_ACCOUNTS_DIR`, set before `infinity_open`, names another folder.
 - **Signing in.** Show the address, the code and the QR code: a phone is the easiest way. The [account page](../parts/README.md)
-  does all of it; compile `src/os_ps5.c` with it, and link `libSceSystemService`. The player's list of devices says
+  does all of it: with `phone = 1` it shows a large QR code and waits, and never opens the console's browser. Compile
+  `src/os_ps5.c` with it, and link `libSceSystemService`. The player's list of devices says
   "PlayStation 5".
 - **The clock must be right**, give or take a little: certificates and passes have dates. A console that is kept away from Sony's
   servers doesn't set it by itself.
