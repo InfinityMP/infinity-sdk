@@ -13,7 +13,7 @@ description = "A whole Infinity on one computer, for testing a game."
 [dependencies]
 infinity = { workspace = true, features = ["bundled-tls", "dev"] }
 infinity-scores.workspace = true
-identity = { git = "https://github.com/InfinityMP/identity", rev = "57da0acbb42606c7f1cda7cbacb3b88c9d8be4fe" }
+identity = { git = "https://github.com/InfinityMP/identity", rev = "cb693c2cd6f7aea22530635bd9c7b7a272bcf3ad" }
 beholder = { git = "https://github.com/InfinityMP/beholder", rev = "0fa123e4dd9ea26fb27485c6c74cd1238e6fd115" }
 beholder-core = { git = "https://github.com/InfinityMP/beholder", rev = "0fa123e4dd9ea26fb27485c6c74cd1238e6fd115" }
 beholder-relay = { git = "https://github.com/InfinityMP/beholder", rev = "0fa123e4dd9ea26fb27485c6c74cd1238e6fd115" }

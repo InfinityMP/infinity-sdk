@@ -93,7 +93,7 @@ fn a_player_comes_in_until_they_are_banned() {
         Err(code::WAIT) => None,
         r => Some(r.unwrap()),
     });
-    assert_eq!((who.name.as_str(), &who.id), ("Ann", &ann.me().id));
+    assert_eq!((who.name.as_str(), &who.id, who.platform), ("Ann", &ann.me().id, infinity::token::PC));
     let (elsewhere, _) = server("elsewhere", "https://other.example.net");
     let r = until("its keys", || Some(elsewhere.check(&p)).filter(|r| *r != Err(code::WAIT)));
     assert_eq!(r, Err(code::REFUSED), "another server cannot use it");
