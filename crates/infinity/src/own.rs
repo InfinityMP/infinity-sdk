@@ -189,14 +189,20 @@ impl Accounts {
             }
         }
         let k = &self.all[&said.name.to_ascii_lowercase()];
-        Ok(Player { name: k.name.clone(), id: k.id.clone(), since: said.since, until: said.since + LASTS })
+        Ok(Player { name: k.name.clone(), id: k.id.clone(), since: said.since, until: said.since + LASTS, platform: 0 })
     }
 
     /// Whose pass this is, or was.
     pub fn whose(&self, pass: &str, address: &str) -> Option<Player> {
         let said = read(pass, address)?;
         let k = self.all.get(&said.name.to_ascii_lowercase()).filter(|k| k.key == Some(said.key))?;
-        Some(Player { name: k.name.clone(), id: k.id.clone(), since: said.since, until: said.since + LASTS })
+        Some(Player {
+            name: k.name.clone(),
+            id: k.id.clone(),
+            since: said.since,
+            until: said.since + LASTS,
+            platform: 0,
+        })
     }
 
     /// The next one who makes an account of this name has this one, with a PIN of theirs.

@@ -52,7 +52,7 @@ typedef struct InfinityPlayer {
     int64_t until;                  /* when the pass ends, in Unix seconds */
     uint32_t own;                   /* 1: an account of this server's own. Its id is never an Infinity one, but its name
                                        may be the same as an Infinity player's: show which it is */
-    uint32_t zero;
+    uint32_t platform;              /* what they play on, as in InfinityPeer: 1 a PC, 2 a Switch, 3 a PlayStation 5, 0 not known */
 } InfinityPlayer;
 
 /* Who brings this pass: INFINITY_OK, or INFINITY_E_REFUSED when it is not good, not for this server or out of date.

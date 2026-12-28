@@ -35,8 +35,12 @@ both parts in base64url without padding. The payload is JSON:
 
 ```json
 {"v":1,"iss":"https://id.example.net","kid":"id1","sub":"<name key>","uid":"<account id>","name":"Peppy",
- "aud":"https://play.example.net:8000","game":"starblazer","iat":1800000000,"exp":1800000600}
+ "aud":"https://play.example.net:8000","game":"starblazer","platform":3,"iat":1800000000,"exp":1800000600}
 ```
+
+`platform` is what the player plays on: 1 a PC, 2 a Switch, 3 a PlayStation 5. Without it, or with another number, that isn't
+known. The game says it of itself (the SDK does so for you; without it, send the header `Infinity-Platform: 3` when you ask for
+the pass). So show an icon with it, and base no rule on it.
 
 Let the player in only when all of this holds:
 

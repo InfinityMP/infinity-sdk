@@ -59,7 +59,7 @@ pub struct InfinityPlayer {
     id: [u8; 64],
     until: i64,
     own: u32,
-    zero: u32,
+    platform: u32,
 }
 // SAFETY: numbers and arrays of numbers, the size first.
 unsafe impl Given for InfinityPlayer {}
@@ -77,7 +77,7 @@ pub struct InfinityServerResult {
 
 fn player(p: &Player) -> InfinityPlayer {
     let (name, id, until, own) = (text(&p.name), text(&p.id), p.until as i64, p.own().into());
-    InfinityPlayer { name, id, until, own, ..InfinityPlayer::empty() }
+    InfinityPlayer { name, id, until, own, platform: p.platform.into(), ..InfinityPlayer::empty() }
 }
 
 /// As [`super::with`], for a server.
@@ -326,7 +326,7 @@ mod tests {
             "infinity_server.h"
             InfinityServerConfig { size, flags, game, version, address, key_file, identity, beholder, records, log, user, secret_key }
             InfinityServerResult { size, info_size, id, score, also, info }
-            InfinityPlayer { size, name, id, until, own, zero }
+            InfinityPlayer { size, name, id, until, own, platform }
             InfinityServerInfo { size, players, max_players, zero, name, region, details }
         };
         crate::ffi::tests::compiles("server", &(c + "_Static_assert(INFINITY_OWN_ACCOUNTS == 1, \"own accounts\");\n"));

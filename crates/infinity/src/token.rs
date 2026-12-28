@@ -23,6 +23,18 @@ const UNUSED: Duration = Duration::from_secs(120);
 /// A pass made out to nothing, only to learn the account's id.
 pub const SELF: &str = "https://me.infinity.invalid";
 
+/// What a pass may say that its player plays on. The game says it of itself, so it is good for an icon and for no rule.
+pub const PC: u8 = 1;
+pub const SWITCH: u8 = 2;
+pub const PS5: u8 = 3;
+/// What this copy of the library runs on.
+pub const HERE: u8 = if cfg!(target_vendor = "sie") { PS5 } else { PC };
+
+/// The platform with this number; 0 for any other: not known.
+pub fn platform(number: u64) -> u8 {
+    if (u64::from(PC)..=u64::from(PS5)).contains(&number) { number as u8 } else { 0 }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Joiner,
@@ -58,6 +70,8 @@ pub struct Player {
     /// When the pass was made, and when it runs out (Unix seconds).
     pub since: u64,
     pub until: u64,
+    /// [`PC`], [`SWITCH`] or [`PS5`]; 0 when that is not known.
+    pub platform: u8,
 }
 
 impl Player {
@@ -163,7 +177,8 @@ impl Keyring {
             return Err(Bad::OtherPlace);
         }
         let (Some(since), Some(until)) = (c["iat"].as_u64(), c["exp"].as_u64()) else { return Err(Bad::Invalid) };
-        let player = Player { name: crate::clean(text("name"), 31), id: crate::clean(text("uid"), 63), since, until };
+        let (name, id) = (crate::clean(text("name"), 31), crate::clean(text("uid"), 63));
+        let player = Player { name, id, since, until, platform: platform(c["platform"].as_u64().unwrap_or_default()) };
         if player.name.is_empty() || player.id.is_empty() || player.own() { Err(Bad::Invalid) } else { Ok(player) }
     }
 }
@@ -281,10 +296,13 @@ pub mod tests {
 
     /// With a `game`: a pass for that game alone.
     pub fn sign_for(key: &SigningKey, name: &str, aud: &str, game: Option<&str>, iat: u64) -> String {
+        sign_with(key, name, aud, game.map_or(json!({}), |g| json!({"game": g})), iat)
+    }
+
+    /// With more in it.
+    pub fn sign_with(key: &SigningKey, name: &str, aud: &str, more: Value, iat: u64) -> String {
         let mut c = json!({"v":1,"iss":ISS,"kid":"k1","sub":name,"uid":format!("uid-{name}"),"name":name,"aud":aud,"iat":iat,"exp":iat+600});
-        if let Some(game) = game {
-            c["game"] = game.into();
-        }
+        c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         let body = format!("{PREFIX}.{}", B64.encode(c.to_string()));
         format!("{body}.{}", B64.encode(key.sign(body.as_bytes()).to_bytes()))
     }
@@ -304,7 +322,7 @@ pub mod tests {
         let t = sign(&key, "Ann", &join, 1000);
         assert_eq!(
             r.check(&t, &join, GAME, 1100),
-            Ok(Player { name: "Ann".into(), id: "uid-Ann".into(), since: 1000, until: 1600 })
+            Ok(Player { name: "Ann".into(), id: "uid-Ann".into(), since: 1000, until: 1600, platform: 0 })
         );
         assert_eq!(r.check(&t, &host, GAME, 1100), Err(Bad::OtherPlace), "a joiner's pass never makes a host");
         assert_eq!(r.check(&t, &audience(&[8; 32], Side::Joiner), GAME, 1100), Err(Bad::OtherPlace));
@@ -335,6 +353,27 @@ pub mod tests {
         r.fill(&json!({"keys":[{"kid":"k1","publicKey":public}],"gameAliases":{GAME:"oldgame","third":"othergame"}}));
         assert!(r.check(&of(Some("oldgame")), server, GAME, 1100).is_ok());
         assert_eq!(r.check(&of(Some("othergame")), server, GAME, 1100), Err(Bad::OtherPlace));
+    }
+
+    #[test]
+    fn a_pass_says_what_it_is_played_on_or_nothing() {
+        let (key, server) = (SigningKey::from_bytes(&[3; 32]), "https://play.example.net:8000");
+        let mut r = ring(&key);
+        for (said, heard) in [
+            (json!({}), 0),
+            (json!({"platform": 1}), PC),
+            (json!({"platform": 2}), SWITCH),
+            (json!({"platform": 3}), PS5),
+            (json!({"platform": 0}), 0),
+            (json!({"platform": 4}), 0),
+            (json!({"platform": 259}), 0),
+            (json!({"platform": "3"}), 0),
+            (json!({"platform": null}), 0),
+        ] {
+            let pass = sign_with(&key, "Ann", server, said.clone(), 1000);
+            assert_eq!(r.check(&pass, server, GAME, 1100).unwrap().platform, heard, "{said}");
+        }
+        assert_eq!(platform(HERE.into()), HERE);
     }
 
     #[test]

@@ -375,7 +375,8 @@ fn a_full_server_asks_about_everybody() {
     let players = PASSES * QUESTIONS + 5;
     let mut state = s.shared.lock();
     for n in 0..players {
-        state.sit(Player { name: "x".into(), id: format!("{n}"), since: 0, until: 0 }, format!("pass-{n}"));
+        state
+            .sit(Player { name: "x".into(), id: format!("{n}"), since: 0, until: 0, platform: 0 }, format!("pass-{n}"));
     }
     drop(state);
     s.shared.wake.notify_all();

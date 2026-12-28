@@ -189,7 +189,7 @@ pub struct InfinityPeer {
     id: [u8; 64],
     ip: [u8; 4],
     port: u16,
-    zero: u16,
+    platform: u16,
 }
 
 /// A struct the game gets: plain numbers and texts, with its size first.
@@ -687,7 +687,7 @@ pub unsafe extern "C" fn infinity_peers(inf: *const Infinity, out: *mut Infinity
                 id: text(&p.id),
                 ip: p.address.ip().octets(),
                 port: p.address.port(),
-                zero: 0,
+                platform: p.platform.into(),
             };
             let all = i.with(|r, _| r.peers()).into_iter().map(one).collect();
             give_all(out, cap, all)
@@ -1037,7 +1037,7 @@ mod tests {
             InfinityListing { size, kind, players, max_players, official, compatible, id, name, region, version, address, data, data_size }
             InfinityRoomInfo { size, max_players, players, hidden, name, data, data_size }
             InfinityRoom { size, state, me, peers, id, code, name, error }
-            InfinityPeer { size, peer, relayed, ping_ms, name, id, ip, port, zero }
+            InfinityPeer { size, peer, relayed, ping_ms, name, id, ip, port, platform }
         };
         let mut numbers = String::new();
         for (name, value) in [

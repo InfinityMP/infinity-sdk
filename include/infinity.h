@@ -273,7 +273,8 @@ typedef struct InfinityPeer {
     char id[64];
     uint8_t ip[4];                  /* the made-up address that stands for this player: infinity_outbound */
     uint16_t port;
-    uint16_t zero;
+    uint16_t platform;              /* what they play on: 1 a PC, 2 a Switch, 3 a PlayStation 5. 0: not known, as always with
+                                       a library from before this. Their own game says it: good for an icon, not for a rule */
 } InfinityPeer;
 
 /* Who a peer is, name and id: the network vouches to the host for every player, and to every player for the host. Of

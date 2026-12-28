@@ -18,14 +18,16 @@
 //! PING    stamp (4), the number of the list of players it has (4), 0 when it has none yet
 //! PONG    stamp (4)
 //! PLAYERS number (4), you are (2), the host's pass (2 + n, empty when not asked for), count (2),
-//!         then for each player: who (2), name (1 + n), id (1 + n)
+//!         then for each player: who (2), name (1 + n), id (1 + n),
+//!         then for each player, in the same order, what they play on (1), as in a pass: 0 not known.
+//!         Older versions send nothing here, and pass over it
 //! OUT     why (1)
 //! ```
 
 use crate::line::{self, Hello, Line, Papers, Refusal, RoomKey};
 use crate::listing::{self, Kind, Listing};
 use crate::social::Here;
-use crate::token::{Bad, Got, Keyring, Passes, Player, Side, audience};
+use crate::token::{Bad, Got, Keyring, Passes, Player, Side, audience, platform};
 use crate::{Log, code};
 use beholder_client::engine::{self, Done, Engine, Job};
 use ed25519_dalek::SigningKey;
@@ -151,6 +153,8 @@ pub struct Peer {
     pub relayed: bool,
     pub ping: u32,
     pub address: SocketAddrV4,
+    /// What they play on, as in `Player`; 0 when that is not known.
+    pub platform: u8,
 }
 
 /// What the game says of the room it hosts.
@@ -230,6 +234,7 @@ struct Joining {
 struct Other {
     name: String,
     id: String,
+    platform: u8,
 }
 
 struct Inside {
@@ -402,12 +407,16 @@ fn read_players(message: &[u8]) -> Option<PlayersAre> {
     let secret = r.take(16)?.try_into().ok()?;
     let n = r.short()?;
     let pass = String::from_utf8(r.take(n as usize)?.to_vec()).ok()?;
-    let mut all = BTreeMap::new();
+    let mut all = Vec::new();
     for _ in 0..r.short()?.min(PLAYERS) {
-        let who = r.short()?;
-        all.insert(who, Other { name: r.text(31)?, id: r.text(63)? });
+        all.push((r.short()?, Other { name: r.text(31)?, id: r.text(63)?, platform: 0 }));
     }
-    Some(PlayersAre { number, me, secret, pass, all })
+    for (_, other) in &mut all {
+        // An older host ends before this, and a newer one may have a number that is not known here.
+        let Some(n) = r.byte() else { break };
+        other.platform = platform(n.into());
+    }
+    Some(PlayersAre { number, me, secret, pass, all: all.into_iter().collect() })
 }
 
 impl Hosting {
@@ -430,13 +439,15 @@ impl Hosting {
         let guests = self.guests.iter().filter(|(n, g)| g.ready && **n != you).map(|(n, g)| (*n, &g.player));
         let all: Vec<(u32, &Player)> = [(HOST, host)].into_iter().chain(guests).collect();
         m.extend((all.len() as u16).to_be_bytes());
-        for (n, p) in all {
-            m.extend((n as u16).to_be_bytes());
+        for (n, p) in &all {
+            m.extend((*n as u16).to_be_bytes());
             for text in [&p.name, &p.id] {
                 m.push(text.len() as u8);
                 m.extend(text.as_bytes());
             }
         }
+        // After them all, not in each: an older version reads the players one behind the other.
+        m.extend(all.iter().map(|(_, p)| p.platform));
         m
     }
 }
@@ -840,6 +851,7 @@ impl Rooms {
                     relayed: g.relayed,
                     ping: g.ping,
                     address: at(*n),
+                    platform: g.player.platform,
                 };
                 h.guests.iter().filter(|(_, g)| g.ready).map(one).collect()
             }
@@ -851,6 +863,7 @@ impl Rooms {
                     relayed: i.relayed,
                     ping: i.ping,
                     address: at(*n),
+                    platform: o.platform,
                 };
                 i.others.iter().map(one).collect()
             }
@@ -1237,7 +1250,7 @@ impl Rooms {
         self.log.line(&format!("in {}'s room{how}", host.name));
         let mut others = p.all;
         others.remove(&p.me);
-        others.insert(HOST, Other { name: host.name, id: host.id });
+        others.insert(HOST, Other { name: host.name, id: host.id, platform: host.platform });
         let all = others.iter().map(|(n, o)| (*n, (o.name.clone(), o.id.clone()))).collect();
         self.met = Met { me: p.me, secret: p.secret, all };
         // The game hears of the room before it hears of the players in it.

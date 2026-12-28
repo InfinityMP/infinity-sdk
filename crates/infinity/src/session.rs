@@ -320,12 +320,24 @@ impl Session {
 
     /// A request of the signed-in player; signs in (again) when needed. The answer, when it worked.
     pub fn call(&self, method: Method, path: &str, body: Option<&Value>, wait: Duration) -> Result<Value, Trouble> {
+        self.call_with(method, path, None, body, wait)
+    }
+
+    /// The same, with one more header.
+    fn call_with(
+        &self,
+        method: Method,
+        path: &str,
+        more: Option<(&str, &str)>,
+        body: Option<&Value>,
+        wait: Duration,
+    ) -> Result<Value, Trouble> {
         let bytes = body.map(Value::to_string);
         let mut again = true;
         loop {
             let s = self.signed()?;
             let auth = format!("Bearer {}", s.token);
-            let headers = [("Authorization", auth.as_str())];
+            let headers: Vec<_> = [("Authorization", auth.as_str())].into_iter().chain(more).collect();
             let r = match self.http.send(method, &self.url(path), &headers, bytes.as_deref().map(str::as_bytes), wait) {
                 Ok(r) => r,
                 Err(e) => return Err(self.miss(&mut self.lock(), &e)),
@@ -364,7 +376,11 @@ impl Session {
         if s.apps {
             what["appKey"] = self.app.text().into();
         }
-        let a = self.call(Method::Post, "/tokens", Some(&what), QUICK).inspect_err(|t| {
+        // The pass then says what it is played on. A header: an older service passes over it, where it would refuse a
+        // question with a word in it that it does not know.
+        let here = crate::token::HERE.to_string();
+        let here = Some(("Infinity-Platform", here.as_str()));
+        let a = self.call_with(Method::Post, "/tokens", here, Some(&what), QUICK).inspect_err(|t| {
             if let Trouble::Refused { code, .. } = t {
                 // For whoever develops the game: the player reads it in words.
                 self.log.line(&format!("Infinity makes out no pass for {} to {audience}: {code}", self.app.id()));
@@ -580,6 +596,7 @@ pub(crate) mod tests {
             s.token_for("a").unwrap();
             let asked = seen.lock().unwrap().iter().find(|x| x.line == "POST /identity/v1/tokens").cloned().unwrap();
             assert_eq!(serde_json::from_slice::<Value>(&asked.body).unwrap(), wanted);
+            assert!(asked.head.to_ascii_lowercase().contains("infinity-platform: 1\r\n"), "{}", asked.head);
         }
     }
 

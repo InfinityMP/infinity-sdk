@@ -2,7 +2,7 @@
 //! Whole rooms, with a made-up network and a clock of its own: nothing here leaves the process, and nothing waits.
 
 use super::*;
-use crate::token::tests::{GAME, ISS, ring, sign};
+use crate::token::tests::{GAME, ISS, ring, sign, sign_with};
 use beholder_client::engine::{IncomingJoin, JoinAnswer};
 use serde_json::json;
 
@@ -36,6 +36,8 @@ struct World {
     sent: usize,
     wire: Vec<Vec<u8>>,
     identity_up: bool,
+    /// What the passes of each player say they play on.
+    on: fn(&str) -> Value,
 }
 
 impl World {
@@ -64,10 +66,11 @@ impl World {
             sent: 0,
             wire: vec![],
             identity_up: true,
+            on: |_| json!({}),
         };
         for (n, name) in names.iter().enumerate() {
             let now = w.now(n);
-            let who = Player { name: (*name).into(), id: format!("uid-{name}"), since: 0, until: 0 };
+            let who = Player { name: (*name).into(), id: format!("uid-{name}"), since: 0, until: 0, platform: 0 };
             w.players[n].rooms.signed_in(Some(who), now);
         }
         w
@@ -129,7 +132,7 @@ impl World {
         let p = &mut self.players[n];
         for place in p.rooms.passes_due(now) {
             if self.identity_up {
-                let token = sign(&self.key, p.name, &place, unix);
+                let token = sign_with(&self.key, p.name, &place, (self.on)(p.name), unix);
                 p.passes.push((place.clone(), token.clone()));
                 p.rooms.pass(&place, &token, now);
             } else {
@@ -307,6 +310,54 @@ fn a_third_player_talks_to_the_second_through_the_host() {
     let left = |text: &str| Event::Left { peer: 2, name: "Bob".into(), text: text.into() };
     assert!(w.players[0].events.contains(&left("left")) && w.players[2].events.contains(&left("left")));
     assert_eq!((w.stage(1), w.stage(2)), (Stage::None, Stage::Joined));
+}
+
+/// Everybody in a room hears what everybody else plays on, also of those they have no pass of.
+#[test]
+fn a_room_knows_what_its_players_play_on() {
+    let mut w = World::new(&["Ann", "Bob", "Cid", "Dan"]);
+    w.on = |name| match name {
+        "Ann" => json!({"platform": 3}),
+        "Bob" => json!({"platform": 2}),
+        "Cid" => json!({"platform": 9}),
+        _ => json!({"platform": 1}),
+    };
+    let code = w.open(0, info(4));
+    for n in 1..4 {
+        w.joined(n, &code);
+    }
+    w.run(1000);
+    let all = [("Ann", 3), ("Bob", 2), ("Cid", 0), ("Dan", 1)];
+    for n in 0..4 {
+        let heard: Vec<_> = w.players[n].rooms.peers().iter().map(|p| (p.name.clone(), p.platform)).collect();
+        let mut wanted: Vec<_> = all.iter().map(|(name, on)| (name.to_string(), *on)).collect();
+        wanted.remove(n);
+        assert_eq!(heard, wanted, "player {n}");
+    }
+}
+
+/// A host from before platforms ends its list after the players; one that comes later may know more of them, and say more.
+#[test]
+fn a_list_of_players_is_read_from_older_and_newer_hosts() {
+    let mut old =
+        [&7u32.to_be_bytes()[..], &2u16.to_be_bytes(), &[9; 16], &0u16.to_be_bytes(), &2u16.to_be_bytes()].concat();
+    for (who, name) in [(1u16, "Ann"), (3, "Cid")] {
+        old.extend(who.to_be_bytes());
+        for text in [name, "id"] {
+            old.push(text.len() as u8);
+            old.extend(text.as_bytes());
+        }
+    }
+    let read = |more: &[u8]| {
+        let p = read_players(&[&old, more].concat()).unwrap();
+        assert_eq!((p.number, p.me, p.all[&1].name.as_str(), p.all[&3].name.as_str()), (7, 2, "Ann", "Cid"));
+        (p.all[&1].platform, p.all[&3].platform)
+    };
+    assert_eq!(read(&[]), (0, 0));
+    assert_eq!(read(&[3, 2]), (3, 2));
+    assert_eq!(read(&[0, 1]), (0, 1));
+    assert_eq!(read(&[200, 2, 5, 5, 5]), (0, 2));
+    assert_eq!(read(&[3]), (3, 0));
 }
 
 #[test]
@@ -682,7 +733,7 @@ fn a_pass_asked_for_at_the_start_comes_too() {
     let server = "https://play.example.net:8000";
     let now = w.now(0);
     let r = &mut w.players[0].rooms;
-    let ann = Player { name: "Ann".into(), id: "uid-Ann".into(), since: UNIX, until: UNIX + 600 };
+    let ann = Player { name: "Ann".into(), id: "uid-Ann".into(), since: UNIX, until: UNIX + 600, platform: 0 };
     r.signed_in(None, now);
     assert!(matches!(r.server_pass(server, now), Got::Failed(code::SIGNED_OUT, _)));
     assert_eq!(r.next_event(), None, "nobody is signed in: no event comes");
@@ -710,7 +761,7 @@ fn a_pass_is_never_handed_to_the_next_player() {
     let mut w = World::new(&["Ann"]);
     let server = "https://play.example.net:8000";
     let now = w.now(0);
-    let bob = Player { name: "Bob".into(), id: "uid-Bob".into(), since: UNIX, until: UNIX + 600 };
+    let bob = Player { name: "Bob".into(), id: "uid-Bob".into(), since: UNIX, until: UNIX + 600, platform: 0 };
     let (anns, bobs) = (sign(&w.key, "Ann", server, now.unix), sign(&w.key, "Bob", server, now.unix));
     let r = &mut w.players[0].rooms;
     // Bob signs in while Ann's is on its way.
@@ -754,7 +805,7 @@ fn why_there_is_no_pass_is_told_once() {
         assert_eq!(r.next_event(), more);
     }
     // Another player signs in while one waits: whoever waits hears that there is none.
-    let bob = Player { name: "Bob".into(), id: "uid-Bob".into(), since: UNIX, until: UNIX + 600 };
+    let bob = Player { name: "Bob".into(), id: "uid-Bob".into(), since: UNIX, until: UNIX + 600, platform: 0 };
     let other = "https://other.example.net";
     assert_eq!(r.server_pass(other, now), Got::Wait);
     r.signed_in(Some(bob), now);

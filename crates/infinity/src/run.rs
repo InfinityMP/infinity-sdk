@@ -1241,7 +1241,7 @@ fn who(session: &Session, known: &mut Known) -> Me {
             known.no = matches!(t, Trouble::Refused { .. }).then(|| (s.number, Instant::now() + t.retry(), t.clone()));
         })?;
         let id = crate::token::account_of(&token).unwrap_or_default();
-        let p = Player { name: crate::clean(&s.name, 31), id, since: 0, until: 0 };
+        let p = Player { name: crate::clean(&s.name, 31), id, since: 0, until: 0, platform: crate::token::HERE };
         known.player = Some((s.number, p.clone()));
         known.mark =
             session.name_and_mark().filter(|(name, _)| *name == s.name).map(|(_, mark)| mark).unwrap_or_default();

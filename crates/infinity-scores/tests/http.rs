@@ -35,7 +35,10 @@ fn start() -> String {
     let check = |pass: &str| match pass {
         "" => Err(code::REFUSED),
         "early" => Err(code::WAIT),
-        name => Ok(Player { name: name.into(), id: format!("id-{}", name.to_lowercase()), since: 0, until: u64::MAX }),
+        name => {
+            let id = format!("id-{}", name.to_lowercase());
+            Ok(Player { name: name.into(), id, since: 0, until: u64::MAX, platform: 0 })
+        }
     };
     // Ann and Bob are friends. While Dan asks, Identity does not answer.
     let friends = Arc::new(|pass: &str, among: &[String]| {
