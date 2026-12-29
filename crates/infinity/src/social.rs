@@ -23,7 +23,7 @@ const INVITE_FOR: Duration = Duration::from_secs(300);
 /// What the player does in the game changes often, and the service takes 30 changes a minute.
 const DETAIL_EVERY: Duration = Duration::from_secs(5);
 /// The service lets one call to all friends through in as long.
-const CALL_EVERY: Duration = Duration::from_secs(60);
+const CALL_EVERY: Duration = Duration::from_secs(65);
 /// The most things the player may have asked for that are not done yet.
 const ASKED: usize = 32;
 
@@ -219,6 +219,8 @@ pub struct Social {
     told: Option<(u64, Whereabouts, Instant)>,
     /// What the game says the player does.
     detail: Option<Note>,
+    /// The one that the service did not take, in this sign-in: it is left out, and all the rest is told.
+    refused: Option<(u64, Note)>,
     /// When all friends were last called.
     called: Option<Instant>,
     /// The server the game says it plays on.
@@ -270,6 +272,7 @@ impl Social {
             rest: None,
             told: None,
             detail: None,
+            refused: None,
             called: None,
             server: None,
             leave_invites: false,
@@ -416,8 +419,10 @@ impl Social {
         r
     }
 
-    fn whereabouts(&self, room: Option<&Here>) -> Whereabouts {
-        let at = |address: String, joinable| Whereabouts { address, joinable, detail: self.detail.clone() };
+    fn whereabouts(&self, sign_in: u64, room: Option<&Here>) -> Whereabouts {
+        let taken = |d: &&Note| !self.refused.as_ref().is_some_and(|(n, no)| *n == sign_in && no == *d);
+        let detail = self.detail.as_ref().filter(taken);
+        let at = |address: String, joinable| Whereabouts { address, joinable, detail: detail.cloned() };
         match (room, &self.server) {
             // Its code opens it: friends do not learn it either, nor what goes on in there.
             (Some(r), _) if r.hidden => Whereabouts { detail: None, ..at(NOWHERE.into(), false) },
@@ -436,7 +441,7 @@ impl Social {
         if let Some(rest) = self.rest.filter(|r| *r > now) {
             return Work::Wait(rest);
         }
-        let place = self.whereabouts(room);
+        let place = self.whereabouts(sign_in, room);
         // The service takes shorter ids than the list of rooms does.
         let tell = match &self.told {
             _ if self.game.len() > 24 => None,
@@ -467,12 +472,6 @@ impl Social {
     /// An answer that was no answer: a pause, and the player hears of what they asked for.
     pub fn failed(&mut self, work: &Work, t: &Trouble, now: Instant) {
         match work {
-            // What it does not take is not told again, and friends do not keep the one before.
-            Work::Tell(w) if w.detail.is_some() && !t.passes() && *t != Trouble::SignedOut => {
-                if self.detail == w.detail {
-                    self.detail = None;
-                }
-            }
             Work::Act(a) => {
                 if let Act::Call(..) = a {
                     self.called = None;
@@ -485,6 +484,15 @@ impl Social {
 
     pub fn told(&mut self, sign_in: u64, place: Whereabouts, now: Instant) {
         self.told = Some((sign_in, place, now));
+    }
+
+    /// The service does not take it, and would not the next time either. Without what the player does it is tried once more:
+    /// friends do not keep what they read before.
+    pub fn not_taken(&mut self, sign_in: u64, place: Whereabouts, now: Instant) {
+        match place.detail {
+            Some(d) => self.refused = Some((sign_in, d)),
+            None => self.told(sign_in, place, now),
+        }
     }
 
     /// What the player asked for is done.
@@ -682,9 +690,9 @@ mod tests {
         let mut s = Social::new("testgame");
         let open = here("K7Q2-M9XD");
         let hidden = Here { hidden: true, ..open.clone() };
-        assert_eq!(s.whereabouts(Some(&hidden)), Whereabouts { address: NOWHERE.into(), joinable: false, detail: None });
-        assert_eq!(s.whereabouts(Some(&open)), Whereabouts { address: room_address("K7Q2-M9XD"), joinable: true, detail: None });
-        assert!(!s.whereabouts(Some(&Here { full: true, ..open })).joinable);
+        assert_eq!(s.whereabouts(1, Some(&hidden)), Whereabouts { address: NOWHERE.into(), joinable: false, detail: None });
+        assert_eq!(s.whereabouts(1, Some(&open)), Whereabouts { address: room_address("K7Q2-M9XD"), joinable: true, detail: None });
+        assert!(!s.whereabouts(1, Some(&Here { full: true, ..open })).joinable);
         assert_eq!(s.invite("Bob", None), code::GONE, "nowhere to invite to");
         assert_eq!(s.invite("B b", Some(&hidden)), code::ARGUMENT);
         assert_eq!(s.invite("Bob", Some(&hidden)), code::WAIT);
@@ -810,18 +818,25 @@ mod tests {
         s.doing(Some(raid(1)));
         assert_eq!(s.work(1, None, at(6)), Work::Wait(at(10)), "back to what they know: nothing to tell");
         let hidden = Here { hidden: true, ..here("K7Q2-M9XD") };
-        assert_eq!(s.whereabouts(Some(&hidden)).detail, None);
-        // The service does not take it: friends do not keep the one before, and hear all the rest.
+        assert_eq!(s.whereabouts(1, Some(&hidden)).detail, None);
+        // The service does not take it: friends do not keep the one before, and hear all the rest. Said again, it is not told
+        // again; another one is, and so is that one in another sign-in.
         s.doing(Some(raid(3)));
         let Work::Tell(place) = s.work(1, None, at(20)) else { panic!() };
-        s.failed(&Work::Tell(place), &Trouble::Refused { code: "ACTIVITY_INVALID".into(), retry: Duration::ZERO }, at(20));
-        assert!(matches!(s.work(1, None, at(20)), Work::Tell(w) if w.detail.is_none()));
-        assert!(s.doing(Some(raid(1))) && !s.doing(Some(raid(1))), "the same again is no news");
+        s.not_taken(1, place.clone(), at(20));
+        let Work::Tell(plain) = s.work(1, None, at(20)) else { panic!() };
+        assert_eq!(plain, Whereabouts { detail: None, ..place.clone() });
+        s.told(1, plain, at(20));
+        assert!(!s.doing(Some(raid(3))), "the same again is no news");
+        assert!(!matches!(s.work(1, None, at(40)), Work::Tell(_)));
+        assert!(matches!(s.work(2, None, at(40)), Work::Tell(w) if w == place));
+        s.doing(Some(raid(1)));
+        assert!(matches!(s.work(1, None, at(40)), Work::Tell(w) if w.detail == Some(raid(1))));
         // The next player of this game does the same thing.
         s.forget();
-        assert_eq!(s.whereabouts(None).detail, Some(raid(1)));
+        assert_eq!(s.whereabouts(1, None).detail, Some(raid(1)));
         s.doing(None);
-        assert_eq!(s.whereabouts(None).detail, None);
+        assert_eq!(s.whereabouts(1, None).detail, None);
     }
 
     #[test]
@@ -854,14 +869,14 @@ mod tests {
         let mut s = Social::new("testgame");
         assert_eq!(s.playing_on(Some("https://play.example.net:7000/")), code::OK);
         assert_eq!(
-            s.whereabouts(None),
+            s.whereabouts(1, None),
             Whereabouts { address: "https://play.example.net:7000".into(), joinable: true, detail: None }
         );
         for bad in ["play.example.net", NOWHERE, &room_address("K7Q2-M9XD")] {
             assert_eq!(s.playing_on(Some(bad)), code::ARGUMENT, "{bad}");
         }
-        assert!(s.whereabouts(None).joinable, "it is still there");
+        assert!(s.whereabouts(1, None).joinable, "it is still there");
         assert_eq!(s.playing_on(None), code::OK);
-        assert!(!s.whereabouts(None).joinable);
+        assert!(!s.whereabouts(1, None).joinable);
     }
 }

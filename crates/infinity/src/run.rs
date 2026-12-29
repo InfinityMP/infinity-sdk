@@ -1060,12 +1060,10 @@ fn ask_friends(shared: &Shared, session: &Session, mut list: RecordsList) {
                 (Work::Invites, Ok(v)) => s.invited(&v, heading.as_deref(), now),
                 (Work::Wait(_), Ok(_)) => {}
                 (work, Err(t)) => {
-                    // What it does not take, it does not take the next time either.
-                    if let (Work::Tell(place), false) = (work, t.passes() || t == Trouble::SignedOut) {
-                        // Without what the player does it is tried once more.
-                        if place.detail.is_none() {
-                            s.told(number, place.clone(), now);
-                        }
+                    // A server in front of it that finds it away, as when it starts again, says nothing of what was told.
+                    let away = matches!(&t, Trouble::Refused { code, .. } if code.starts_with("HTTP 5"));
+                    if let (Work::Tell(place), false) = (work, away || t.passes() || t == Trouble::SignedOut) {
+                        s.not_taken(number, place.clone(), now);
                     }
                     s.failed(work, &t, now);
                 }
