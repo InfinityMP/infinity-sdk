@@ -22,6 +22,8 @@ const LOOKING: Duration = Duration::from_secs(5);
 const INVITE_FOR: Duration = Duration::from_secs(300);
 /// What the player does in the game changes often, and the service takes 30 changes a minute.
 const DETAIL_EVERY: Duration = Duration::from_secs(5);
+/// The service lets one call to all friends through in as long.
+const CALL_EVERY: Duration = Duration::from_secs(60);
 /// The most things the player may have asked for that are not done yet.
 const ASKED: usize = 32;
 
@@ -217,6 +219,8 @@ pub struct Social {
     told: Option<(u64, Whereabouts, Instant)>,
     /// What the game says the player does.
     detail: Option<Note>,
+    /// When all friends were last called.
+    called: Option<Instant>,
     /// The server the game says it plays on.
     server: Option<String>,
     /// Somebody else shows the invitations.
@@ -266,6 +270,7 @@ impl Social {
             rest: None,
             told: None,
             detail: None,
+            called: None,
             server: None,
             leave_invites: false,
         }
@@ -357,9 +362,11 @@ impl Social {
         code::OK
     }
 
-    /// What the player does now, for their friends to read. None: nothing to tell.
-    pub fn doing(&mut self, detail: Option<Note>) {
+    /// What the player does now, for their friends to read. None: nothing to tell. True: it is news.
+    pub fn doing(&mut self, detail: Option<Note>) -> bool {
+        let news = self.detail != detail;
         self.detail = detail;
+        news
     }
 
     fn act(&mut self, act: Act) -> i32 {
@@ -396,10 +403,17 @@ impl Social {
         self.act(Act::Invite(name.trim().into(), at, called))
     }
 
-    /// Calls all friends to where this player is, and says why.
-    pub fn call(&mut self, why: Note, room: Option<&Here>) -> i32 {
+    /// Calls all friends to where this player is, and says why. REFUSED: they were called a moment ago.
+    pub fn call(&mut self, why: Note, room: Option<&Here>, now: Instant) -> i32 {
         let Some((at, called)) = self.door(room) else { return code::GONE };
-        self.act(Act::Call(at, called, why))
+        if self.called.is_some_and(|at| now.duration_since(at) < CALL_EVERY) {
+            return code::REFUSED;
+        }
+        let r = self.act(Act::Call(at, called, why));
+        if r == code::WAIT {
+            self.called = Some(now);
+        }
+        r
     }
 
     fn whereabouts(&self, room: Option<&Here>) -> Whereabouts {
@@ -453,7 +467,16 @@ impl Social {
     /// An answer that was no answer: a pause, and the player hears of what they asked for.
     pub fn failed(&mut self, work: &Work, t: &Trouble, now: Instant) {
         match work {
+            // What it does not take is not told again, and friends do not keep the one before.
+            Work::Tell(w) if w.detail.is_some() && !t.passes() && *t != Trouble::SignedOut => {
+                if self.detail == w.detail {
+                    self.detail = None;
+                }
+            }
             Work::Act(a) => {
+                if let Act::Call(..) = a {
+                    self.called = None;
+                }
                 self.heard.push_back(Heard::Asked { name: a.name().into(), error: t.error(), text: words(t) })
             }
             _ => self.rest = Some(now + t.retry()),
@@ -788,6 +811,12 @@ mod tests {
         assert_eq!(s.work(1, None, at(6)), Work::Wait(at(10)), "back to what they know: nothing to tell");
         let hidden = Here { hidden: true, ..here("K7Q2-M9XD") };
         assert_eq!(s.whereabouts(Some(&hidden)).detail, None);
+        // The service does not take it: friends do not keep the one before, and hear all the rest.
+        s.doing(Some(raid(3)));
+        let Work::Tell(place) = s.work(1, None, at(20)) else { panic!() };
+        s.failed(&Work::Tell(place), &Trouble::Refused { code: "ACTIVITY_INVALID".into(), retry: Duration::ZERO }, at(20));
+        assert!(matches!(s.work(1, None, at(20)), Work::Tell(w) if w.detail.is_none()));
+        assert!(s.doing(Some(raid(1))) && !s.doing(Some(raid(1))), "the same again is no news");
         // The next player of this game does the same thing.
         s.forget();
         assert_eq!(s.whereabouts(None).detail, Some(raid(1)));
@@ -797,11 +826,12 @@ mod tests {
 
     #[test]
     fn all_friends_are_called_with_a_reason() {
-        let mut s = Social::new("testgame");
-        assert_eq!(s.call(raid(3), None), code::GONE, "nowhere to call them to");
+        let (mut s, t) = (Social::new("testgame"), Instant::now());
+        assert_eq!(s.call(raid(3), None, t), code::GONE, "nowhere to call them to");
         assert_eq!(s.playing_on(Some("https://play.example.net:7000")), code::OK);
-        assert_eq!(s.call(raid(3), None), code::WAIT);
-        let Work::Act(call) = s.work(1, None, Instant::now()) else { panic!() };
+        assert_eq!(s.call(raid(3), None, t), code::WAIT);
+        assert_eq!(s.call(raid(3), None, t + Duration::from_secs(59)), code::REFUSED, "a button pressed again and again");
+        let Work::Act(call) = s.work(1, None, t) else { panic!() };
         assert_eq!(call, Act::Call("https://play.example.net:7000".into(), String::new(), raid(3)));
         s.done(&call, &json!({"sent": ["Bob"]}));
         s.done(&call, &json!({"sent": []}));
@@ -813,6 +843,10 @@ mod tests {
                 asked(code::REFUSED, "You have no friends on Infinity yet.")
             ]
         );
+        // One that never got there may be tried again.
+        s.failed(&Work::Act(call), &Trouble::Unreachable { retry: Duration::ZERO }, t);
+        assert_eq!(s.call(raid(3), None, t), code::WAIT);
+        assert_eq!(s.call(raid(3), None, t + CALL_EVERY), code::WAIT);
     }
 
     #[test]

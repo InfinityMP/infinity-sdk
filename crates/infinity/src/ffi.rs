@@ -1133,14 +1133,14 @@ mod tests {
     /// Numbers are read by the size that the game says, so that a later header may have longer ones.
     #[test]
     fn a_note_is_read_as_the_game_gives_it() {
-        let one = |name: &std::ffi::CStr, value| InfinityNumber { size: 16, value, name: name.as_ptr() };
+        let one = |name: &std::ffi::CStr, value| InfinityNumber { size: std::mem::size_of::<InfinityNumber>() as u32, value, name: name.as_ptr() };
         let both = [one(c"members", 2), one(c"of", 4)];
         // SAFETY: the numbers and their names stay for the call.
         unsafe {
             let said = note(c"raid".as_ptr(), both.as_ptr(), 2).unwrap();
             assert_eq!(said.json(), serde_json::json!({"key": "raid", "params": {"members": 2, "of": 4}}));
             assert!(note(c"raid".as_ptr(), std::ptr::null(), 0).is_some(), "none is fine");
-            let nameless = [InfinityNumber { size: 16, value: 1, name: std::ptr::null() }];
+            let nameless = [InfinityNumber { name: std::ptr::null(), ..both[0] }];
             let short = [InfinityNumber { size: 8, ..both[0] }];
             for (key, numbers, count) in [
                 (c"In a raid", both.as_ptr(), 2),

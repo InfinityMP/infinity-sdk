@@ -463,12 +463,15 @@ impl Infinity {
 
     /// Calls all friends to where the player is.
     pub fn call_friends(&self, why: Note) -> i32 {
-        self.ask(|s, r| s.call(why, r.here().as_ref()))
+        self.ask(|s, r| s.call(why, r.here().as_ref(), Instant::now()))
     }
 
     /// What the player does now, for friends to read; None: nothing to tell.
     pub fn activity_detail(&self, detail: Option<Note>) -> i32 {
-        self.social(|s, _| s.doing(detail));
+        // A game may say it each frame: the friends' thread hears only of news.
+        if self.shared.lock().social.doing(detail) {
+            self.shared.friends.notify_all();
+        }
         code::OK
     }
 
@@ -1059,7 +1062,10 @@ fn ask_friends(shared: &Shared, session: &Session, mut list: RecordsList) {
                 (work, Err(t)) => {
                     // What it does not take, it does not take the next time either.
                     if let (Work::Tell(place), false) = (work, t.passes() || t == Trouble::SignedOut) {
-                        s.told(number, place.clone(), now);
+                        // Without what the player does it is tried once more.
+                        if place.detail.is_none() {
+                            s.told(number, place.clone(), now);
+                        }
                     }
                     s.failed(work, &t, now);
                 }
