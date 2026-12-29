@@ -17,7 +17,7 @@ use crate::rooms::{Came, Event, Now, Rooms, Stage, stand_in, stands_for};
 use crate::scores::{self, Ask, Line, Report, Scores, Which};
 use crate::session::{Session, Trouble};
 use crate::signin::{SignIn, Step};
-use crate::social::{self, Act, Friend, Heard, Invite, Social, Work};
+use crate::social::{self, Act, Friend, Heard, Invite, Note, Social, Work};
 use crate::token::{Got, Player, SELF};
 use crate::{BEHOLDER, IDENTITY, Log, code};
 use base64::Engine as _;
@@ -459,6 +459,17 @@ impl Infinity {
 
     pub fn invite(&self, name: &str) -> i32 {
         self.ask(|s, r| s.invite(name, r.here().as_ref()))
+    }
+
+    /// Calls all friends to where the player is.
+    pub fn call_friends(&self, why: Note) -> i32 {
+        self.ask(|s, r| s.call(why, r.here().as_ref()))
+    }
+
+    /// What the player does now, for friends to read; None: nothing to tell.
+    pub fn activity_detail(&self, detail: Option<Note>) -> i32 {
+        self.social(|s, _| s.doing(detail));
+        code::OK
     }
 
     pub fn invites(&self) -> Vec<Invite> {
@@ -1040,15 +1051,15 @@ fn ask_friends(shared: &Shared, session: &Session, mut list: RecordsList) {
             Next::Scores(work, _) => c.scores.answered(&work, answer, now),
             Next::Social(work) => match (&work, answer) {
                 (Work::Act(a), Ok(v)) => s.done(a, &v),
-                (Work::Tell(place), Ok(_)) => s.told(number, place.clone()),
+                (Work::Tell(place), Ok(_)) => s.told(number, place.clone(), now),
                 (Work::List, Ok(v)) => s.list(&v, now),
                 (Work::Ids, Ok(v)) => s.accounts(&v),
                 (Work::Invites, Ok(v)) => s.invited(&v, heading.as_deref(), now),
                 (Work::Wait(_), Ok(_)) => {}
                 (work, Err(t)) => {
                     // What it does not take, it does not take the next time either.
-                    if let (Work::Tell(place), Trouble::Refused { .. }) = (work, &t) {
-                        s.told(number, place.clone());
+                    if let (Work::Tell(place), false) = (work, t.passes() || t == Trouble::SignedOut) {
+                        s.told(number, place.clone(), now);
                     }
                     s.failed(work, &t, now);
                 }
@@ -1204,8 +1215,15 @@ fn do_work(session: &Session, work: &Work, game: &str) -> Result<Value, Trouble>
             let data = social::invitation(at, called);
             (Method::Post, "/invites".into(), Some(json!({"to": [name], "data": data, "game": game})))
         }
+        Work::Act(Act::Call(at, called, why)) => {
+            let data = social::invitation(at, called);
+            (Method::Post, "/invites".into(), Some(json!({"to": [], "data": data, "game": game, "say": why.json()})))
+        }
         Work::Tell(w) => {
-            let body = json!({"game": game, "server": w.address, "joinable": w.joinable});
+            let mut body = json!({"game": game, "server": w.address, "joinable": w.joinable});
+            if let Some(d) = &w.detail {
+                body["detail"] = d.json();
+            }
             (Method::Put, "/presence/activity".into(), Some(body))
         }
         Work::List => (Method::Get, "/friends?accounts=1".into(), None),

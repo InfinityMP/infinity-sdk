@@ -24,7 +24,7 @@ use crate::listing::Kind;
 use crate::rooms::{Came, Event, Info, Stage};
 use crate::run::{Infinity, Settings, Sign, Told};
 use crate::scores::{self, Line, Which};
-use crate::social::{Friend, Heard, Invite, State};
+use crate::social::{self, Friend, Heard, Invite, Note, State};
 use crate::token::Got;
 use crate::{Log, code};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -108,6 +108,14 @@ pub struct InfinityInvite {
     id: [u8; 64],
     from: [u8; 32],
     text: [u8; 128],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InfinityNumber {
+    size: u32,
+    value: u32,
+    name: *const c_char,
 }
 
 #[repr(C)]
@@ -533,6 +541,54 @@ pub unsafe extern "C" fn infinity_friend_remove(inf: *const Infinity, name: *con
 pub unsafe extern "C" fn infinity_invite(inf: *const Infinity, name: *const c_char) -> c_int {
     // SAFETY: passed on.
     unsafe { with_text(inf, name, Infinity::invite) }
+}
+
+/// None: the service would not take it.
+unsafe fn note(key: *const c_char, numbers: *const InfinityNumber, count: u32) -> Option<Note> {
+    // SAFETY: the game gave `count` numbers, of the size that the first one says.
+    unsafe {
+        let key = read(key)?;
+        if count == 0 {
+            return Note::new(key, Vec::new());
+        }
+        let size = size_of_theirs(numbers).filter(|_| count as usize <= social::NUMBERS)?;
+        let one = |n: usize| {
+            let v = numbers.cast::<u8>().add(n * size).cast::<InfinityNumber>().read_unaligned();
+            Some((read(v.name)?.to_string(), v.value))
+        };
+        Note::new(key, (0..count as usize).map(one).collect::<Option<_>>()?)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_call_friends(
+    inf: *const Infinity,
+    key: *const c_char,
+    numbers: *const InfinityNumber,
+    count: u32,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let Some(why) = note(key, numbers, count) else { return code::ARGUMENT };
+        with(inf, code::ARGUMENT, |i| i.call_friends(why))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_activity_detail(
+    inf: *const Infinity,
+    key: *const c_char,
+    numbers: *const InfinityNumber,
+    count: u32,
+) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let detail = if key.is_null() { None } else { note(key, numbers, count) };
+        if detail.is_none() && !key.is_null() {
+            return code::ARGUMENT;
+        }
+        with(inf, code::ARGUMENT, |i| i.activity_detail(detail))
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1032,6 +1088,7 @@ mod tests {
             InfinityAccount { size, state, online, name, id, avatar_url, code, url, message }
             InfinityFriend { size, state, joinable, name, id, avatar_url, game, join }
             InfinityInvite { size, id, from, text }
+            InfinityNumber { size, value, name }
             InfinityResult { size, peer, score, also, info, info_size, zero }
             InfinityScore { size, place, score, also, when, me, info_size, name, info }
             InfinityListing { size, kind, players, max_players, official, compatible, id, name, region, version, address, data, data_size }
@@ -1071,6 +1128,30 @@ mod tests {
             numbers += &format!("_Static_assert({name} == {value}, \"{name}\");\n");
         }
         compiles("game", &(c + &numbers));
+    }
+
+    /// Numbers are read by the size that the game says, so that a later header may have longer ones.
+    #[test]
+    fn a_note_is_read_as_the_game_gives_it() {
+        let one = |name: &std::ffi::CStr, value| InfinityNumber { size: 16, value, name: name.as_ptr() };
+        let both = [one(c"members", 2), one(c"of", 4)];
+        // SAFETY: the numbers and their names stay for the call.
+        unsafe {
+            let said = note(c"raid".as_ptr(), both.as_ptr(), 2).unwrap();
+            assert_eq!(said.json(), serde_json::json!({"key": "raid", "params": {"members": 2, "of": 4}}));
+            assert!(note(c"raid".as_ptr(), std::ptr::null(), 0).is_some(), "none is fine");
+            let nameless = [InfinityNumber { size: 16, value: 1, name: std::ptr::null() }];
+            let short = [InfinityNumber { size: 8, ..both[0] }];
+            for (key, numbers, count) in [
+                (c"In a raid", both.as_ptr(), 2),
+                (c"raid", std::ptr::null(), 1),
+                (c"raid", both.as_ptr(), 5),
+                (c"raid", nameless.as_ptr(), 1),
+                (c"raid", short.as_ptr(), 1),
+            ] {
+                assert!(note(key.as_ptr(), numbers, count).is_none(), "{key:?} {count}");
+            }
+        }
     }
 
     /// `infinity_load.h` has every function of `infinity.h`, each at its own place.
@@ -1114,6 +1195,8 @@ mod tests {
             assert_eq!(infinity_friend_add(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_playing_on(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_friends(none, std::ptr::null_mut(), 5), code::ARGUMENT);
+            assert_eq!(infinity_activity_detail(none, std::ptr::null(), std::ptr::null(), 0), code::ARGUMENT);
+            assert_eq!(infinity_call_friends(none, c"help".as_ptr(), std::ptr::null(), 1), code::ARGUMENT);
             assert_eq!(infinity_report(none, c"b".as_ptr(), std::ptr::null(), std::ptr::null(), 1), code::ARGUMENT);
             assert_eq!(infinity_scores(none, std::ptr::null_mut(), 5, std::ptr::null_mut()), code::ARGUMENT);
             assert_eq!(infinity_send(none, 0, std::ptr::null(), 5), code::ARGUMENT);

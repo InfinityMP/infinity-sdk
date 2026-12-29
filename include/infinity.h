@@ -102,8 +102,9 @@ enum {                              /* InfinityEvent.kind                 and wh
                                        or text: a server's address. It can be anybody's server: a game that plays on its
                                        own ones only checks it first */
     INFINITY_EV_SCORES = 10,        /* infinity_scores has the rows of the board in id, or error */
-    INFINITY_EV_ASKED = 11,         /* infinity_friend_add, infinity_friend_remove or infinity_invite is done, or error:
-                                       name (whom), text (how it went, in words for the player) */
+    INFINITY_EV_ASKED = 11,         /* infinity_friend_add, infinity_friend_remove, infinity_invite or infinity_call_friends
+                                       is done, or error: name (whom; "" for all friends), text (how it went, in words for
+                                       the player) */
     INFINITY_EV_COUNTED = 12        /* this player's part of a result counts on the board in id, or error: text (why it
                                        does not) */
 };
@@ -208,6 +209,26 @@ typedef struct InfinityInvite {
 
 /* Invites a friend to the room or server this player is in: INFINITY_E_GONE when there is none. */
 INFINITY_API int infinity_invite(Infinity *inf, const char *name);
+
+typedef struct InfinityNumber {
+    uint32_t size;
+    uint32_t value;                 /* 0 to 9999 */
+    const char *name;               /* as in the text: "members" for {members} */
+} InfinityNumber;
+
+/* What the player does in the game, for their friends to read in the launcher: "In a raid: 2 of 4". key is the text's, in
+ * infinity-texts.json of the game's release ("raid" for activity.raid), with at most 4 numbers for it, so friends only
+ * ever read words of your own release. key and names: 1 to 24 of a-z, 0-9 and -, and no number is called "player".
+ * INFINITY_E_ARGUMENT: it is none of that. It stays until the next call, or until the game ends; key NULL: nothing to
+ * tell. Call it when something changed, as often as you like: friends hear of it every 5 seconds at most, and nothing
+ * while the player is in a hidden room. */
+INFINITY_API int infinity_activity_detail(Infinity *inf, const char *key, const InfinityNumber *numbers, uint32_t count);
+/* Invites all friends to where this player is, and says why: notice.<key> of the same file ("{player} needs a hand").
+ * Only for something the player does on purpose, such as a call for help: never by itself. The network lets one through a
+ * minute, and 6 an hour. Answered by INFINITY_EV_ASKED, without a name; INFINITY_E_GONE: the player is in no room and on no
+ * server. Into a hidden room it lets every friend in. */
+INFINITY_API int infinity_call_friends(Infinity *inf, const char *key, const InfinityNumber *numbers, uint32_t count);
+
 /* The invitations that wait. One is gone after 5 minutes, or when the player followed it. One to where the player is
    already is not told: they followed it from outside the game. */
 INFINITY_API int infinity_invites(Infinity *inf, InfinityInvite *out, uint32_t cap);

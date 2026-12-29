@@ -20,8 +20,13 @@ const LOOKING_EVERY: Duration = Duration::from_secs(4);
 const LOOKING: Duration = Duration::from_secs(5);
 /// The service keeps an invitation for as long.
 const INVITE_FOR: Duration = Duration::from_secs(300);
+/// What the player does in the game changes often, and the service takes 30 changes a minute.
+const DETAIL_EVERY: Duration = Duration::from_secs(5);
 /// The most things the player may have asked for that are not done yet.
 const ASKED: usize = 32;
+
+/// The most numbers in a [`Note`].
+pub const NUMBERS: usize = 4;
 
 const ROOM: &str = ".code.infinity.invalid";
 /// Where a player is who plays, but where nobody can follow.
@@ -96,6 +101,32 @@ impl Invite {
     }
 }
 
+/// What the game says to friends: the key of a text of its app, and the numbers that go into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    key: String,
+    numbers: Vec<(String, u32)>,
+}
+
+impl Note {
+    /// None: the service would not take it.
+    pub fn new(key: &str, numbers: Vec<(String, u32)>) -> Option<Note> {
+        let word = |t: &str| {
+            (1..=24).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
+        let twice = |n: usize, name: &str| numbers[..n].iter().any(|(before, _)| before == name);
+        let number =
+            |(n, (name, value)): (usize, &(String, u32))| word(name) && name != "player" && *value <= 9999 && !twice(n, name);
+        let good = word(key) && numbers.len() <= NUMBERS && numbers.iter().enumerate().all(number);
+        good.then(|| Note { key: key.into(), numbers })
+    }
+
+    pub fn json(&self) -> Value {
+        let params: serde_json::Map<_, _> = self.numbers.iter().map(|(n, v)| (n.clone(), json!(v))).collect();
+        json!({"key": self.key, "params": params})
+    }
+}
+
 /// What the player asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -103,12 +134,15 @@ pub enum Act {
     Remove(String),
     /// Where to, and what it is called.
     Invite(String, String, String),
+    /// All friends. Where to, what it is called, and why.
+    Call(String, String, Note),
 }
 
 impl Act {
     fn name(&self) -> &str {
         match self {
             Act::Add(n) | Act::Remove(n) | Act::Invite(n, ..) => n,
+            Act::Call(..) => "",
         }
     }
 }
@@ -118,6 +152,8 @@ impl Act {
 pub struct Whereabouts {
     pub address: String,
     pub joinable: bool,
+    /// What they do there.
+    pub detail: Option<Note>,
 }
 
 /// A room as those outside may know it.
@@ -178,7 +214,9 @@ pub struct Social {
     /// Nothing is asked before this: the service said so, or does not answer.
     rest: Option<Instant>,
     /// What it was last told, and in which sign-in: another one begins with nothing.
-    told: Option<(u64, Whereabouts)>,
+    told: Option<(u64, Whereabouts, Instant)>,
+    /// What the game says the player does.
+    detail: Option<Note>,
     /// The server the game says it plays on.
     server: Option<String>,
     /// Somebody else shows the invitations.
@@ -227,6 +265,7 @@ impl Social {
             invited: None,
             rest: None,
             told: None,
+            detail: None,
             server: None,
             leave_invites: false,
         }
@@ -243,6 +282,7 @@ impl Social {
         let had = !self.friends.is_empty();
         *self = Social {
             server: self.server.take(),
+            detail: self.detail.take(),
             looked: self.looked,
             leave_invites: self.leave_invites,
             ..Social::new(&self.game)
@@ -317,8 +357,13 @@ impl Social {
         code::OK
     }
 
+    /// What the player does now, for their friends to read. None: nothing to tell.
+    pub fn doing(&mut self, detail: Option<Note>) {
+        self.detail = detail;
+    }
+
     fn act(&mut self, act: Act) -> i32 {
-        match name_ok(act.name()) {
+        match matches!(act, Act::Call(..)) || name_ok(act.name()) {
             true if self.acts.len() < ASKED => {
                 self.acts.push_back(act);
                 code::WAIT
@@ -336,24 +381,35 @@ impl Social {
         self.act(Act::Remove(name.trim().into()))
     }
 
+    /// Where an invitation leads, and what that is called.
+    fn door(&self, room: Option<&Here>) -> Option<(String, String)> {
+        match (room, &self.server) {
+            (Some(r), _) => Some((room_address(&r.code), r.name.clone())),
+            (None, Some(s)) => Some((s.clone(), String::new())),
+            (None, None) => None,
+        }
+    }
+
     /// Invites a friend to where this player is.
     pub fn invite(&mut self, name: &str, room: Option<&Here>) -> i32 {
-        let (at, called) = match (room, &self.server) {
-            (Some(r), _) => (room_address(&r.code), r.name.clone()),
-            (None, Some(s)) => (s.clone(), String::new()),
-            (None, None) => return code::GONE,
-        };
+        let Some((at, called)) = self.door(room) else { return code::GONE };
         self.act(Act::Invite(name.trim().into(), at, called))
     }
 
+    /// Calls all friends to where this player is, and says why.
+    pub fn call(&mut self, why: Note, room: Option<&Here>) -> i32 {
+        let Some((at, called)) = self.door(room) else { return code::GONE };
+        self.act(Act::Call(at, called, why))
+    }
+
     fn whereabouts(&self, room: Option<&Here>) -> Whereabouts {
-        let nowhere = Whereabouts { address: NOWHERE.into(), joinable: false };
+        let at = |address: String, joinable| Whereabouts { address, joinable, detail: self.detail.clone() };
         match (room, &self.server) {
-            // Its code opens it: friends do not learn it either.
-            (Some(r), _) if r.hidden => nowhere,
-            (Some(r), _) => Whereabouts { address: room_address(&r.code), joinable: !r.full },
-            (None, Some(s)) => Whereabouts { address: s.clone(), joinable: true },
-            (None, None) => nowhere,
+            // Its code opens it: friends do not learn it either, nor what goes on in there.
+            (Some(r), _) if r.hidden => Whereabouts { detail: None, ..at(NOWHERE.into(), false) },
+            (Some(r), _) => at(room_address(&r.code), !r.full),
+            (None, Some(s)) => at(s.clone(), true),
+            (None, None) => at(NOWHERE.into(), false),
         }
     }
 
@@ -368,9 +424,18 @@ impl Social {
         }
         let place = self.whereabouts(room);
         // The service takes shorter ids than the list of rooms does.
-        if self.game.len() <= 24 && self.told.as_ref() != Some(&(sign_in, place.clone())) {
+        let tell = match &self.told {
+            _ if self.game.len() > 24 => None,
+            Some((n, was, _)) if *n == sign_in && *was == place => None,
+            Some((n, was, at)) if *n == sign_in && (&was.address, was.joinable) == (&place.address, place.joinable) => {
+                Some(*at + DETAIL_EVERY)
+            }
+            _ => Some(now),
+        };
+        if tell.is_some_and(|at| at <= now) {
             return Work::Tell(place);
         }
+        let wait = |until: Instant| Work::Wait(tell.map_or(until, |at| at.min(until)));
         let looking = self.looking(now);
         let due = |last: Option<Instant>, every: Duration| {
             last.map_or(now, |at| at + if looking { LOOKING_EVERY } else { every })
@@ -379,9 +444,9 @@ impl Social {
         match () {
             _ if list <= now => Work::List,
             _ if self.ids_due => Work::Ids,
-            _ if self.leave_invites => Work::Wait(list),
+            _ if self.leave_invites => wait(list),
             _ if invites <= now => Work::Invites,
-            _ => Work::Wait(list.min(invites)),
+            _ => wait(list.min(invites)),
         }
     }
 
@@ -395,8 +460,8 @@ impl Social {
         }
     }
 
-    pub fn told(&mut self, sign_in: u64, place: Whereabouts) {
-        self.told = Some((sign_in, place));
+    pub fn told(&mut self, sign_in: u64, place: Whereabouts, now: Instant) {
+        self.told = Some((sign_in, place, now));
     }
 
     /// What the player asked for is done.
@@ -411,8 +476,12 @@ impl Social {
                 text = format!("You invited {name}.")
             }
             Act::Invite(..) => (error, text) = (code::REFUSED, "Only friends can be invited.".into()),
+            Act::Call(..) if answer["sent"].as_array().is_some_and(|s| !s.is_empty()) => {
+                text = "You called your friends.".into()
+            }
+            Act::Call(..) => (error, text) = (code::REFUSED, "You have no friends on Infinity yet.".into()),
         }
-        if !matches!(act, Act::Invite(..)) {
+        if !matches!(act, Act::Invite(..) | Act::Call(..)) {
             self.listed = None;
         }
         self.heard.push_back(Heard::Asked { name, error, text });
@@ -590,8 +659,8 @@ mod tests {
         let mut s = Social::new("testgame");
         let open = here("K7Q2-M9XD");
         let hidden = Here { hidden: true, ..open.clone() };
-        assert_eq!(s.whereabouts(Some(&hidden)), Whereabouts { address: NOWHERE.into(), joinable: false });
-        assert_eq!(s.whereabouts(Some(&open)), Whereabouts { address: room_address("K7Q2-M9XD"), joinable: true });
+        assert_eq!(s.whereabouts(Some(&hidden)), Whereabouts { address: NOWHERE.into(), joinable: false, detail: None });
+        assert_eq!(s.whereabouts(Some(&open)), Whereabouts { address: room_address("K7Q2-M9XD"), joinable: true, detail: None });
         assert!(!s.whereabouts(Some(&Here { full: true, ..open })).joinable);
         assert_eq!(s.invite("Bob", None), code::GONE, "nowhere to invite to");
         assert_eq!(s.invite("B b", Some(&hidden)), code::ARGUMENT);
@@ -653,7 +722,7 @@ mod tests {
         let t = Instant::now();
         let at = |secs| t + Duration::from_secs(secs);
         let Work::Tell(place) = s.work(1, None, t) else { panic!() };
-        s.told(1, place.clone());
+        s.told(1, place.clone(), t);
         assert_eq!(s.work(1, None, t), Work::List);
         s.list(&json!({"friends": [{"name": "Bob", "state": "online"}]}), t);
         assert_eq!(s.work(1, None, t), Work::Ids);
@@ -685,13 +754,74 @@ mod tests {
         assert!((0..ASKED).all(|_| s.remove("Cid") == code::WAIT) && s.remove("Cid") == code::REFUSED);
     }
 
+    fn raid(members: u32) -> Note {
+        Note::new("raid", vec![("members".into(), members), ("of".into(), 4)]).unwrap()
+    }
+
+    #[test]
+    fn friends_read_what_the_player_does_but_not_in_a_hidden_room() {
+        for (key, numbers) in [
+            ("In a raid", vec![]),
+            ("", vec![]),
+            ("raid", vec![("player".into(), 1)]),
+            ("raid", vec![("n".into(), 10_000)]),
+            ("raid", vec![("n".into(), 1), ("n".into(), 2)]),
+            ("raid", ["a", "b", "c", "d", "e"].map(|n| (n.into(), 1)).to_vec()),
+        ] {
+            assert_eq!(Note::new(key, numbers.clone()), None, "{key} {numbers:?}");
+        }
+        let mut s = Social::new("testgame");
+        let t = Instant::now();
+        let at = |secs| t + Duration::from_secs(secs);
+        s.doing(Some(raid(1)));
+        let Work::Tell(place) = s.work(1, None, t) else { panic!() };
+        assert_eq!((&place.detail, place.joinable), (&Some(raid(1)), false), "in no room, and still told");
+        s.told(1, place, t);
+        s.list(&json!({"friends": []}), t);
+        s.invited(&json!({"invites": []}), None, t);
+        // It changes: friends hear of it, but not at once. Where they play is told at once.
+        s.doing(Some(raid(2)));
+        assert_eq!(s.work(1, None, at(1)), Work::Wait(at(5)));
+        assert!(matches!(s.work(1, Some(&here("K7Q2-M9XD")), at(1)), Work::Tell(w) if w.detail == Some(raid(2))));
+        assert!(matches!(s.work(1, None, at(5)), Work::Tell(w) if w.detail == Some(raid(2))));
+        s.doing(Some(raid(1)));
+        assert_eq!(s.work(1, None, at(6)), Work::Wait(at(10)), "back to what they know: nothing to tell");
+        let hidden = Here { hidden: true, ..here("K7Q2-M9XD") };
+        assert_eq!(s.whereabouts(Some(&hidden)).detail, None);
+        // The next player of this game does the same thing.
+        s.forget();
+        assert_eq!(s.whereabouts(None).detail, Some(raid(1)));
+        s.doing(None);
+        assert_eq!(s.whereabouts(None).detail, None);
+    }
+
+    #[test]
+    fn all_friends_are_called_with_a_reason() {
+        let mut s = Social::new("testgame");
+        assert_eq!(s.call(raid(3), None), code::GONE, "nowhere to call them to");
+        assert_eq!(s.playing_on(Some("https://play.example.net:7000")), code::OK);
+        assert_eq!(s.call(raid(3), None), code::WAIT);
+        let Work::Act(call) = s.work(1, None, Instant::now()) else { panic!() };
+        assert_eq!(call, Act::Call("https://play.example.net:7000".into(), String::new(), raid(3)));
+        s.done(&call, &json!({"sent": ["Bob"]}));
+        s.done(&call, &json!({"sent": []}));
+        let asked = |error, text: &str| Heard::Asked { name: String::new(), error, text: text.into() };
+        assert_eq!(
+            heard(&mut s),
+            [
+                asked(code::OK, "You called your friends."),
+                asked(code::REFUSED, "You have no friends on Infinity yet.")
+            ]
+        );
+    }
+
     #[test]
     fn only_real_servers_are_told_to_friends() {
         let mut s = Social::new("testgame");
         assert_eq!(s.playing_on(Some("https://play.example.net:7000/")), code::OK);
         assert_eq!(
             s.whereabouts(None),
-            Whereabouts { address: "https://play.example.net:7000".into(), joinable: true }
+            Whereabouts { address: "https://play.example.net:7000".into(), joinable: true, detail: None }
         );
         for bad in ["play.example.net", NOWHERE, &room_address("K7Q2-M9XD")] {
             assert_eq!(s.playing_on(Some(bad)), code::ARGUMENT, "{bad}");

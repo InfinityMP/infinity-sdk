@@ -28,7 +28,8 @@ always did.
 - **Accounts.** Players sign in with the Infinity Launcher, once for every game, or from your game: a page opens in their
   browser, names your game, and asks whether it may play as them. Your game never sees a password, and gets a key that
   plays your game and does nothing else.
-- **Friends and invitations**, across all games on the network.
+- **Friends and invitations**, across all games on the network. Friends can read what a player does in the game, and be
+  called to help, in the words of the game's own release.
 - **Rooms.** One player hosts and the others join, from the list, by a code or by invitation. Players connect directly
   when their routers allow it, else through a relay. Every packet is encrypted, and every name is proven.
 - **Servers.** Yours appears in the list, and a pass tells it who each player is, even while Infinity is down.

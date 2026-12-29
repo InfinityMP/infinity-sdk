@@ -30,6 +30,7 @@ static inline int infinity_load(void *library, void *(*find)(void *library, cons
     F(open) F(close) F(version) F(poll) \
     F(account) F(sign_in) F(sign_in_name) F(sign_in_cancel) F(sign_out) F(own_sign_in) \
     F(friends) F(friend_add) F(friend_remove) F(invite) F(invites) F(invite_dismiss) \
+    F(activity_detail) F(call_friends) \
     F(browse) F(listings) F(host) F(join) F(leave) F(room) F(peers) F(kick) F(let_back) \
     F(send) F(receive) F(use_socket) F(inbound) F(outbound) F(next) \
     F(server_pass) F(playing_on) F(report) F(scores_ask) F(scores)
@@ -72,6 +73,8 @@ static int infinity_load(void *library, void *(*find)(void *library, const char 
 #define infinity_friend_add infinity_loaded.friend_add
 #define infinity_friend_remove infinity_loaded.friend_remove
 #define infinity_invite infinity_loaded.invite
+#define infinity_activity_detail infinity_loaded.activity_detail
+#define infinity_call_friends infinity_loaded.call_friends
 #define infinity_invites infinity_loaded.invites
 #define infinity_invite_dismiss infinity_loaded.invite_dismiss
 #define infinity_browse infinity_loaded.browse
