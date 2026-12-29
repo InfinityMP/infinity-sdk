@@ -92,3 +92,35 @@ fn a_game_plays_with_a_key_of_its_own() {
         assert_eq!((status, &no["error"]["code"]), (403, &json!("KEY_LIMITED")), "{path}");
     }
 }
+
+/// What a game says goes to friends as a key and numbers. (Friends read it in their launcher, so it is asked for here.)
+#[test]
+fn friends_hear_what_a_game_says() {
+    let mut eve = player(4, &play_key("Player-4"));
+    let fay = play_key("Player-5");
+    let (_, signed) = ask(Method::Post, "/presence", "", json!({"name": "Player-5", "pin": fay}));
+    let fay = signed["token"].as_str().unwrap().to_string();
+    assert!(network().befriend("Player-4", "Player-5"));
+    // Slowly: the service answers 120 of these a minute.
+    let get = |path: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let (url, auth) = (format!("{}/identity/v1{path}", network().identity), format!("Bearer {fay}"));
+        Http::default().send(Method::Get, &url, &[("Authorization", &auth)], None, QUICK).unwrap().body
+    };
+    let note = |key: &str, n: u32| infinity::social::Note::new(key, vec![("members".into(), n)]).unwrap();
+    let detail = || get("/friends?detail=1")["friends"][0]["detail"].clone();
+    for n in [2, 3] {
+        assert_eq!(eve.inf.activity_detail(Some(note("raid", n))), code::OK);
+        eve.until("friends read it", |_| detail() == json!({"key": "raid", "params": {"members": n}}));
+    }
+    assert_eq!(eve.inf.activity_detail(None), code::OK);
+    eve.until("nothing to read", |_| detail().is_null());
+
+    assert_eq!(eve.inf.call_friends(note("rescue", 1)), code::GONE);
+    assert_eq!(eve.inf.playing_on(Some("https://play.example.net:7000")), code::OK);
+    assert_eq!(eve.inf.call_friends(note("rescue", 1)), code::WAIT);
+    let answer = |t: &Told| matches!(t, Told::Social(infinity::social::Heard::Asked { name, error: code::OK, .. }) if name.is_empty());
+    eve.until("called", |p| p.told.iter().any(answer));
+    assert_eq!(eve.inf.call_friends(note("rescue", 1)), code::REFUSED, "too soon");
+    assert_eq!(get("/invites/waiting")["invites"][0]["say"], json!({"key": "rescue", "params": {"members": 1}}));
+}
