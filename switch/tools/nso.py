@@ -119,6 +119,8 @@ def from_elf(elf: bytes) -> bytes:
     struct.pack_into("<I", header, 0x3C, loaded[2][6] - loaded[2][5])  # the memory after the variables, which starts as zeros
     header[0x40:0x60] = hashlib.sha256(b"".join(files)).digest()  # the module's own ID
     made = bytes(header) + b"".join(files)
+    if in_memory(made)[:4] != bytes(4):
+        raise BadModule("it doesn't begin with a zero, and the linker of newer games would crash on it")
     # Where the names and the symbols are, counted from the constants.
     tags, base = linking(in_memory(made)), loaded[1][3]
     symbols = struct.unpack_from("<I", in_memory(made), tags[DT_HASH] + 4)[0]

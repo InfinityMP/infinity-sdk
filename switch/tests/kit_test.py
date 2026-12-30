@@ -198,6 +198,11 @@ def run(llvm: Path, out: Path) -> bool:
     module = nso.in_memory(files["exefs/subsdk4"])
     ours = link.Module("the patch", module)
     check(ours.names()[1] == set(asks), "it offers what the game asks for")
+    check(module[:4] == bytes(4), "it begins with a zero, which the linkers of older and newer games take")
+    other_start = bytearray((out / "example-module" / "module.elf").read_bytes())
+    code = struct.unpack_from("<Q", other_start, struct.unpack_from("<Q", other_start, 32)[0] + 8)[0]
+    struct.pack_into("<I", other_start, code, 0xD65F03C0)
+    check.refused("a module that begins with an instruction", lambda: nso.from_elf(bytes(other_start)), "begin with a zero")
     check(not any(s in module.lower() for s in (b":\\", b"/users/", b"/home/", Path.home().name.lower().encode())), "no path of this computer is in it")
     hosts = set(re.findall(rb"(?:[a-z0-9-]+\.)+[a-z]{2,}", module)) - {b"login.example-game.com", b"lobby.example-game.com", b"stun2.example-game.com", b"login.txt", b"server.txt"}
     check(hosts == {b"id.infinitymp.dev", b"beholder.infinitymp.dev"} and b"/v2/examplegame/listings" in module, f"the only names in it are Infinity's own two: {hosts}")

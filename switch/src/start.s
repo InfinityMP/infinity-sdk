@@ -6,7 +6,7 @@
     .section .text.module_start, "ax", %progbits
     .globl  module_start
 module_start:
-    ret                                     /* nobody comes in here: the linker calls _init */
+    .word   0                               /* the older form. After most other numbers, newer linkers look for a version in the next word */
     .word   module_table - module_start
 
     .section .rodata.module_table, "a", %progbits
