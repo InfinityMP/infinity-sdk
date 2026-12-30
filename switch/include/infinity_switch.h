@@ -31,6 +31,10 @@ typedef long long i64;
 /* An IPv4 address and a port, as numbers: {0xC6336401, 443} is 198.51.100.1:443. */
 typedef struct { u32 ip; u16 port; } Endpoint;
 
+/* With sign_in = "seat": the UDP port where the server answers the question about the player's router, when that has a port of
+ * its own (`natPort` in the seat server's status). 0: it says none, or isn't known yet. For udp_out and udp_in. */
+__attribute__((unused)) static u16 nat_port;
+
 /* What name_rule says of a name that the game looks up:
  *   NAME_REFUSED   nobody may be reached under it. The rule for every name you don't know
  *   NAME_NUMERIC   it is an address written in digits already, and stays as it is

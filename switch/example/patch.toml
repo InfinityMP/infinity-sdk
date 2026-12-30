@@ -19,6 +19,11 @@ authority = "ca.pem"
 #   "seat"   a ticket from a seat server (https://github.com/anarqz/npln-protocol has one)
 sign_in = "pass"
 
+# Only for a game that asks the console for these (README.md, "Your first patch").
+# account = "example-user/"     # what your server puts before a gamertag to make the player's number
+# friends = true                # the game's friends are the player's friends on Infinity
+# news = ["us-default"]         # news folders that the game waits for
+
 # Which names lead to your server, and which ports. Where it is comes from Infinity's directory. "*" stands for one letter or more, "?" for exactly one. The game gets
 # no answer for any other name, and can't connect anywhere else.
 [[route]]

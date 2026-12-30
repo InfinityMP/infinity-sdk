@@ -13,19 +13,26 @@ from pathlib import Path
 import link
 import nso
 
-MODULE = Path(__file__).resolve().parent.parent / "src" / "module.c"
+SOURCES = [Path(__file__).resolve().parent.parent / "src" / name for name in ("module.c", "friends.h", "news.h")]  # with functions in place of the system's
 PLACES = ("nnMain", "malloc", "free", "_Znwm", "nninitStartup")  # the same five as in module.c, in its order
 # The functions through which a game reaches a server or asks who its player is.
 DOORS = {
-    "looks up a server's name": r"_ZN2nn6socket(8resolver)?\d+GetHost(Ent)?ByName|_ZN2nn6socket(8resolver)?\d+GetAddrInfo|nnsocketGet(AddrInfo|HostByName)",
-    "connects": r"_ZN2nn6socket7Connect|nnsocketConnect",
-    "sends or receives packets with an address": r"_ZN2nn6socket\d(SendTo|SendMsg|SendMMsg|RecvFrom|RecvMsg|RecvMMsg)E|nnsocket(SendTo|SendMsg|RecvFrom|RecvMsg)",
+    "looks up a server's name": r"_ZN2nn6socket(8resolver)?\d+GetHost(Ent)?ByName|_ZN2nn6socket(8resolver)?\d+GetAddrInfo|nnsocketGet(AddrInfo|HostByName)|(getaddrinfo|gethostbyname)$",
+    "connects": r"_ZN2nn6socket7Connect|nnsocketConnect|connect$",
+    "sends or receives packets with an address": r"_ZN2nn6socket\d(SendTo|SendMsg|SendMMsg|RecvFrom|RecvMsg|RecvMMsg)E|nnsocket(SendTo|SendMsg|RecvFrom|RecvMsg)|(sendto|sendmsg|recvfrom|recvmsg)$",
     "checks a server's certificate": r"_ZN2nn3ssl10Connection(6Create|11SetHostName|11DoHandshake)E|nnsslConnection(Create|SetHostName|DoHandshake)",
+    "asks for the console's authorities, to check certificates itself": r"_ZN2nn3ssl14BuiltInManager\d",
     "asks who its player is": r"_ZN2nn7account(11GetNickname|12AsyncContext(14GetSystemEvent|6Cancel|7HasDone|9GetResult)|\d+\w*(NetworkServiceAccount(Available|Id)|IdToken|AuthorizationRequest|"
                               r"ShowLicenseRequirements))",
 }
+# What the module takes over only when patch.toml asks for it. What reads and makes the game's own objects stays the system's.
+EXTRAS = {
+    "friends": r"_ZNK?2nn7friends(?!(6Friend|7Profile|14FriendPresence)([CD][012]Ev|\d+(Get(?!ProfileImage)|Is)))",
+    "news": r"_ZNK?2nn4bcat",
+}
 TOKEN = "_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_10UserHandleE"
 CHECKS = "nnsslConnectionCreate"
+OWN_CHECKS = "_ZN2nn3ssl14BuiltInManager22GetBuiltInCertificates"
 
 
 class Unusable(ValueError):
@@ -34,7 +41,11 @@ class Unusable(ValueError):
 
 def covered() -> set[str]:
     """What the module has a function of its own for."""
-    return set(re.findall(r'^EXPORT [^;{]*?NAME\("(\w+)"\)', MODULE.read_text(encoding="utf-8"), re.M))
+    return {n for source in SOURCES for n in re.findall(r'^EXPORT [^;{]*?NAME\("(\w+)"\)', source.read_text(encoding="utf-8"), re.M)}
+
+
+def extra(name: str) -> str | None:
+    return next((what for what, names in EXTRAS.items() if re.match(names, name)), None)
 
 
 def door(name: str) -> str | None:
@@ -98,16 +109,23 @@ def facts(game: Game, version: str) -> dict:
         raise Unusable(f"the game's main has only {', '.join(places) or 'none'} of {', '.join(PLACES)}: this kit can't recognise it")
     at, number = build_id(main.image)
     asked = set().union(*(m.names()[0] for m in game.own)) - set().union(*(m.names()[1] for m in game.own))
-    return {"version": version, "build_id": number.hex(), "build_id_at": at, "places": places, "calls": sorted(n for n in asked if door(n))}
+    return {"version": version, "build_id": number.hex(), "build_id_at": at, "places": places, "calls": sorted(n for n in asked if door(n)),
+            "extras": sorted(n for n in asked if extra(n))}
+
+
+def same_facts(known: dict, now: dict) -> bool:
+    """Facts from before the kit knew of `extras` are still good for a patch without any."""
+    return known == (now if "extras" in known else {k: v for k, v in now.items() if k != "extras"})
 
 
 def write_facts(path: Path, builds: list[dict]) -> None:
     text = ["# Written by `build.py look` from a copy of the game: names of the system's functions, and numbers. Keep it with your patch.\n"]
     for b in builds:
         places = ", ".join(f"{n} = {at:#x}" for n, at in b["places"].items())
-        calls = "".join(f'    "{n}",\n' for n in b["calls"])
+        rows = lambda names: "".join(f'    "{n}",\n' for n in names)
+        extras = f'# What the module takes over only if patch.toml says so.\nextras = [\n{rows(b["extras"])}]\n' if "extras" in b else ""
         text.append(f'\n[[build]]\nversion = "{b["version"]}"  # as the console shows it\nbuild_id = "{b["build_id"]}"\n'
-                    f'build_id_at = {b["build_id_at"]:#x}\nplaces = {{ {places} }}\ncalls = [\n{calls}]\n')
+                    f'build_id_at = {b["build_id_at"]:#x}\nplaces = {{ {places} }}\ncalls = [\n{rows(b["calls"])}]\n{extras}')
     path.write_text("".join(text), encoding="utf-8", newline="\n")
 
 
@@ -123,8 +141,8 @@ def read_facts(path: Path) -> list[dict]:
         raise Unusable(f"{path}: {e!r}. `build.py look` writes it") from None
 
 
-def uncovered(builds: list[dict]) -> list[str]:
-    return sorted({n for b in builds for n in b["calls"]} - covered())
+def uncovered(calls: set[str]) -> list[str]:
+    return sorted(calls - covered())
 
 
 def report(game: Game, build: dict) -> str:
@@ -140,8 +158,12 @@ def report(game: Game, build: dict) -> str:
         out.append(f"  {'-' if not used else '!' if missing else '+'} {what}" + ("" if used else ": no") + "".join(f"\n      not in this SDK yet: {n}" for n in missing))
     if TOKEN not in calls:
         out.append("  It never asks for the player's online token, so your server can't learn from the game who is playing.")
-    if CHECKS not in calls:
+    if CHECKS not in calls and not any(n.startswith(OWN_CHECKS) for n in calls):
         out.append("  It checks no certificate with the system's TLS. If it has a TLS of its own, this SDK can't lead that to your server.")
+    for what, says in (("friends", "asks the console for the player's friends"), ("news", "wants news that the console got for it")):
+        if used := [n for n in build["extras"] if extra(n) == what]:
+            missing = [n for n in used if n not in covered()]
+            out.append(f"  {'!' if missing else '+'} {says}: {what} in patch.toml" + "".join(f"\n      not in this SDK yet: {n}" for n in missing))
     mounts = sorted({m.decode() for m in re.findall(rb"\0([a-zA-Z][a-zA-Z0-9_]{1,14}):/", image)} - {"http", "https", "ftp", "ftps", "ws", "wss", "file", "mailto"})
     out.append(f"\nIts own files may be called   {' '.join(f'{m}:/' for m in mounts) or 'nothing that stands out'}")
     ends = rb"(?:com|net|org|io|jp|eu|co|gg|dev|games|online|cloud|tv|me)"

@@ -54,16 +54,27 @@ def compile_module(llvm: Path, folder: Path, name: str, code: str, exports: list
     (folder / f"{name}.map").write_text("{ global: " + " ".join(f"{n};" for n in exports) + " local: *; };\n", encoding="ascii")
     build.run(llvm / "clang", *build.CONSOLE, "-c", build.SRC / "start.s", "-o", objects[0])
     build.run(llvm / "clang", *build.CONSOLE, "-O1", "-fPIC", "-fsemantic-interposition", "-ffreestanding", "-c", source, "-o", objects[1])
-    build.run(llvm / "ld.lld", "-shared", "-z", "now", "--hash-style=sysv", "--eh-frame-hdr", "-T", build.SRC / "module.ld", "--version-script", folder / f"{name}.map",
+    build.run(llvm / "ld.lld", "-shared", "-z", "now", "--hash-style=both", "--eh-frame-hdr", "-T", build.SRC / "module.ld", "--version-script", folder / f"{name}.map",
               *objects, "-o", elf)
     path = folder / name
     path.write_bytes(nso.from_elf(elf.read_bytes()))
     return path
 
 
+def newer(image: bytes) -> bytes:
+    """The same module in memory with GNU's table of its names only, as newer games have their library."""
+    table = struct.unpack_from("<I", image, 4)[0]
+    at, changed = table + struct.unpack_from("<i", image, table + 4)[0], bytearray(image)
+    while (tag := struct.unpack_from("<Q", image, at)[0]) != nso.DT_HASH:
+        assert tag
+        at += 16
+    struct.pack_into("<Q", changed, at, 0x6FFFFEF0)  # nobody reads this one
+    return bytes(changed)
+
+
 def library(calls: dict[str, str], leave_out: str = "") -> tuple[str, list[str]]:
     """The console's own library: every function that the module needs or replaces. `calls`: which of them calls which."""
-    text = (build.SRC / "module.c").read_text(encoding="utf-8") + (build.SRC / "https.h").read_text(encoding="utf-8")
+    text = "".join((build.SRC / name).read_text(encoding="utf-8") for name in ("module.c", "https.h", "friends.h", "news.h"))
     names = sorted(set(re.findall(r'NAME\("(\w+)"\)', text)) - set(game.PLACES) - {leave_out})
     code = "".join(f'void f{i}(void) __asm__("{n}");\n' for i, n in enumerate(names))
     number = {n: i for i, n in enumerate(names)}
@@ -122,10 +133,11 @@ def run(llvm: Path, out: Path) -> bool:
     with contextlib.redirect_stdout(quiet):
         everything = config.defines(example, {**build.TEST, "CERTIFICATE_NAME": '""'})
         build.build_module(llvm, example, out / "example-module", everything)
-    asks = sorted(game.covered())
+    everything_asked = sorted(game.covered())
+    asks, extras = [n for n in everything_asked if not game.extra(n)], [n for n in everything_asked if game.extra(n)]
     code, names = library({"nnsocketConnect": "_ZN2nn6socket7ConnectEiPK8sockaddrj"})
     sdk = compile_module(llvm, exefs, "sdk", code, names)
-    compile_module(llvm, exefs, "main", *made_up_game(asks))
+    compile_module(llvm, exefs, "main", *made_up_game(everything_asked))
     (exefs / "main").write_bytes(stored_with_hashes((exefs / "main").read_bytes()))
     (exefs / "main.npdm").write_bytes(b"META" + bytes(0x6C) + struct.pack("<I", 0x80) + bytes(12) + b"ACI0" + bytes(12) + struct.pack("<Q", int(TITLE, 16)))
 
@@ -147,7 +159,7 @@ def run(llvm: Path, out: Path) -> bool:
     check.refused("look without the version", lambda: tool("look", exefs, mine), "--game-version")
     tool("look", exefs, mine, "--game-version", "1.2.3")
     facts = game.read_facts(mine / "facts.toml")
-    check([b["version"] for b in facts] == ["1.2.3"] and facts[0]["calls"] == asks and facts[0]["build_id"] == BUILD_ID.hex(), "facts.toml says the same as the game")
+    check([b["version"] for b in facts] == ["1.2.3"] and facts[0]["calls"] == asks and facts[0]["extras"] == extras and facts[0]["build_id"] == BUILD_ID.hex(), "facts.toml says the same as the game")
     text = (mine / "patch.toml").read_text(encoding="utf-8")
     check(f'game_id = "{TITLE}"' in text, "patch.toml has the title ID")
     shutil.copy(build.KIT / "example" / "ca.pem", mine)
@@ -193,6 +205,11 @@ def run(llvm: Path, out: Path) -> bool:
     problems = lambda g: link.problems(g.own, g.sdk, ours, g.order(ours, 4), set(game.PLACES))
     check(problems(g) == [], f"nothing is wrong with it: {problems(g)}")
 
+    # A library with the newer table of names. Both tables lead to the same symbols.
+    new = game.Game(g.own, link.Module("sdk", newer(nso.read(sdk))), None)
+    check(not new.sdk.old and g.sdk.old and all(new.sdk.find(n.encode()) == g.sdk.find(n.encode()) is not None for n in names) and new.sdk.find(b"nobody") is None, "the newer table has the same names")
+    check(new.sdk.names()[1] == set(names) and problems(new) == [], f"and the check of the module comes to the same: {problems(new)}")
+
     # What must be noticed: a library that isn't as we think.
     def other_library(calls: dict[str, str], leave_out: str = "") -> list[str]:
         code, names = library(calls, leave_out)
@@ -201,6 +218,17 @@ def run(llvm: Path, out: Path) -> bool:
     connect = "_ZN2nn6socket7ConnectEiPK8sockaddrj"
     found = other_library({"nnsocketConnect": connect, "nnsocketSend": "nnsocketConnect"})
     check(any("lead back to us: nnsocketSend -> nnsocketConnect" in p for p in found), f"a call that comes back to us: {found}")
+    # Most inner functions have no name. A call that comes back through one of them counts, and what only lies beside it doesn't.
+    code, names = library({"nnsocketConnect": connect})
+    at = {n: f"void f{names.index(n)}(void) {{ " for n in ("nnsocketSend", "nnsocketClose", "nnsocketConnect")}
+    inner = "".join(f"__attribute__((noinline)) static void {n}(void) {{ {calls} __asm__ volatile(\"nop\"); }}\n" for n, calls in (("one", ""), ("two", f"f{names.index('nnsocketConnect')}();"), ("three", "")))
+    code = code.replace(at["nnsocketSend"], inner + at["nnsocketSend"] + 'two(); __asm__ volatile("nop");').replace(at["nnsocketClose"], at["nnsocketClose"] + 'one(); three(); __asm__ volatile("nop");')
+    if names.index("nnsocketClose") < names.index("nnsocketSend"):
+        code = code.replace(inner, "").replace(at["nnsocketClose"], inner + at["nnsocketClose"], 1)
+    unnamed = compile_module(llvm, folder, "sdk", code, names)
+    for image in (nso.read(unnamed), newer(nso.read(unnamed))):
+        found = problems(game.Game(g.own, link.Module("sdk", image), None))
+        check(any("lead back to us: nnsocketSend -> nnsocketConnect" in p for p in found) and not any("nnsocketClose" in p for p in found), f"calls through functions without a name: {found}")
     found = other_library({"nnsocketConnect": connect}, "_ZN2nn2os11SleepThreadENS_8TimeSpanE")
     check(found == ["our module gets _ZN2nn2os11SleepThreadENS_8TimeSpanE from nobody"], f"a function that isn't there: {found}")
     code, names = library({"nnsocketConnect": connect})
@@ -212,23 +240,38 @@ def run(llvm: Path, out: Path) -> bool:
     # Another game, or another build of it.
     other = folder / "other"
     shutil.copytree(exefs, other)
-    compile_module(llvm, other, "main", *made_up_game(asks, bytes(reversed(BUILD_ID))))
+    compile_module(llvm, other, "main", *made_up_game(everything_asked, bytes(reversed(BUILD_ID))))
     check.refused("another build", lambda: tool("make", mine, "--game", other, "--out", target, "--no-tests"), "facts.toml doesn't know the game")
     tool("look", other, mine, "--game-version", "1.2.4")
     check([b["version"] for b in game.read_facts(mine / "facts.toml")] == ["1.2.3", "1.2.4"], "a second version is added")
     check("will use the patch as planned" in tool("make", mine, "--game", other, "--out", target, "--no-tests"), "and the patch is for both")
     check("will use the patch as planned" in tool("make", mine, "--game", exefs, "--out", target, "--no-tests"), "and still for the first")
-    compile_module(llvm, other, "main", *made_up_game([*asks, "nnsocketSendMsg", "_ZN2nn3ssl10Connection6CreateEPNS0_7ContextE"]))
+    compile_module(llvm, other, "main", *made_up_game([*everything_asked, "_ZN2nn6socket9SendMMsgE", "getaddrinfo", "_ZN2nn3ssl10Connection6CreateEPNS0_7ContextE"]))
     said = tool("look", other, folder / "third", "--game-version", "1")
-    check("not in this SDK yet: nnsocketSendMsg" in said, f"look says what the kit can't do: {said}")
+    check("not in this SDK yet: _ZN2nn6socket9SendMMsgE" in said and "not in this SDK yet: getaddrinfo" in said, f"look says what the kit can't do: {said}")
     shutil.copy(mine / "ca.pem", folder / "third")
-    check.refused("a game that could reach somebody else", lambda: tool("make", folder / "third", "--no-tests"), "nnsocketSendMsg", "_ZN2nn3ssl10Connection6Create")
+    check.refused("a game that could reach somebody else", lambda: tool("make", folder / "third", "--no-tests"), "_ZN2nn6socket9SendMMsgE", "_ZN2nn3ssl10Connection6Create")
     shutil.copy(sdk, other / "subsdk4")
     shutil.copy(exefs / "main", other / "main")
     check.refused("a place that the game uses", lambda: tool("make", mine, "--game", other, "--out", target, "--no-tests"), "slot = 5")
 
-    # Mistakes in patch.toml.
+    # Friends and news: only when patch.toml asks for them, and facts.toml from before they were known still does without.
     good = (mine / "patch.toml").read_text(encoding="utf-8")
+    known = (mine / "facts.toml").read_text(encoding="utf-8")
+    more = good.replace("[[route]]", 'account = "example-user/"\nfriends = true\nnews = ["us-default"]\n\n[[route]]', 1)
+    (mine / "patch.toml").write_text(more, encoding="utf-8")
+    check("will use the patch as planned" in tool("make", mine, "--game", exefs, "--out", target, "--no-tests"), "a patch with friends and news")
+    with zipfile.ZipFile(zipped) as z:
+        check(link.Module("the patch", nso.in_memory(z.read("exefs/subsdk4"))).names()[1] == set(everything_asked), "it takes over those functions too")
+    before = re.sub(r"(?s)# What the module takes over only.*?\]\n", "", known)
+    check("extras" not in before, "facts as they were before")
+    (mine / "facts.toml").write_text(before, encoding="utf-8")
+    check.refused("friends that the facts don't know", lambda: tool("make", mine, "--no-tests", "--out", target), "friends", "again")
+    (mine / "patch.toml").write_text(good, encoding="utf-8")
+    check("will use the patch as planned" in tool("make", mine, "--game", exefs, "--out", target, "--no-tests"), "the older facts are still good")
+    (mine / "facts.toml").write_text(known, encoding="utf-8")
+
+    # Mistakes in patch.toml.
     for was, now, says in (('app = "examplegame"', 'app = "Example Game"', "app"), ('name = "Example Game Online"', "", "name is missing"), ("slot = 4", 'slot = "4"', "slot is a number"),
                            ('version = "0.1.0"', 'version = "1"', "1.2.0"), ('files = "content:/"', 'files = "content"', "files"),
                            ('version = "0.1.0"', 'version = "0.01.0"', "zero in front"), ('version = "0.1.0"', 'version = "0.1.0-rc.01"', "zero in front"), ('version = "0.1.0"', 'version = "0.1.0-a..b"', "1.2.0"),
@@ -237,7 +280,8 @@ def run(llvm: Path, out: Path) -> bool:
                            ("Example Game Online", "{Example}", "plain signs"), (f'game_id = "{TITLE}"', f'game_id = "{"0" * 16}"', "aren't all 0"), ("slot = 4", 'server = "https://play.example.net"', "No patch names a server"),
                            ("slot = 4", 'directory = "beholder.example.net"', "directory"), ("slot = 4", 'identity = "http://id.example.net"', "identity"), ("sign_in = ", "sign_on = ", "sign_on"), ('sign_in = "pass"', 'sign_in = "token"', "game.h"), ('sign_in = "pass"', 'sign_in = "x"', "pass, token or seat"),
                            ('sign_in = "pass"', 'sign_in = "seat"', "leave it out"), ('authority = "ca.pem"', "", "needs its authority"), ('authority = "ca.pem"', 'authority = "x.pem"', "authority"),
-                           ("udp = { 5000 = 2 }", "udp = { 5000 = 1 }", "tell its answers apart"), ("443 = 0", "443 = 9", "0 to 3"), ("port = 1 ", "port = 3 ", "relay's port"), ('"EXR1"', '"EX"', "four characters"),
+                           ("udp = { 5000 = 2 }", "udp = { 5000 = 1 }", "tell its answers apart"), ("443 = 0", "443 = 9", "0 to 3"), ("slot = 4", "friends = true", "needs account"), ("slot = 4", 'friends = "yes"', "true or false"), ("slot = 4", 'account = "A b"', "account"),
+                           ("slot = 4", 'news = ["a/b"]', "news"), ("slot = 4", 'news = "x"', "a list"), ("port = 1 ", "port = 3 ", "relay's port"), ('"EXR1"', '"EX"', "four characters"),
                            ('"login.example-game.com"', '"Login.example-game.com"', "small letters")):
         changed = good.replace(was, now, 1)
         check(changed != good, f"the example still has {was}")
@@ -249,7 +293,6 @@ def run(llvm: Path, out: Path) -> bool:
         p = config.read(mine)
         check(now in (p.name, f'version = "{p.version}"'), f"{now} is taken")
     (mine / "patch.toml").write_text(good, encoding="utf-8")
-    known = (mine / "facts.toml").read_text(encoding="utf-8")
     (mine / "facts.toml").write_text(known.replace('"1.2.4"', '"1.2.3"'), encoding="utf-8")
     check(len(config.read(mine).builds) == 2 and config.read(mine).versions == ["1.2.3"], "two builds of one version name it once")
     (mine / "facts.toml").write_text(known.replace('"1.2.4"', '"1.2.4 "'), encoding="utf-8")

@@ -2,7 +2,7 @@
 """Predicts what the console's linker will do: which module answers each function that the game asks for by name.
 
 It follows the published reimplementation of that linker (github.com/Thog/oss-rtld): the modules are searched in the order
-in which they are loaded, each through its own hash table, and the first symbol that is defined and not local wins. The real
+in which they are loaded, each through its own hash table (the old kind or GNU's: newer games have only that one), and the first symbol that is defined and not local wins. The real
 one may differ, so this is a prediction, and only the console can confirm it.
 
 It also follows the system library's own calls, to find a function of ours that would end up calling itself. Calls through
@@ -14,7 +14,7 @@ import bisect
 import struct
 
 import nso
-from nso import DT_HASH, DT_STRTAB, DT_SYMTAB
+from nso import DT_GNU_HASH, DT_HASH, DT_STRTAB, DT_SYMTAB
 
 DT_PLTRELSZ, DT_PLTGOT, DT_RELA, DT_RELASZ, DT_JMPREL = 2, 3, 7, 8, 23
 R_ABS64, R_GLOB_DAT, R_JUMP_SLOT = 257, 1025, 1026
@@ -30,13 +30,35 @@ def elf_hash(name: bytes) -> int:
     return h
 
 
+def gnu_hash(name: bytes) -> int:
+    h = 5381
+    for c in name:
+        h = (h * 33 + c) & 0xFFFFFFFF
+    return h
+
+
 class Module:
     def __init__(self, label: str, image: bytes) -> None:
         self.label, self.image, self.tags = label, image, nso.linking(image)
-        self.buckets, self.chains = struct.unpack_from("<II", image, self.tags[DT_HASH])
+        self.old = DT_HASH in self.tags
+        if self.old:
+            self.table = self.tags[DT_HASH]
+            self.buckets, self.chains = struct.unpack_from("<II", image, self.table)
+        elif DT_GNU_HASH in self.tags:
+            # Two numbers, the filter's size and shift, the filter (8 bytes each), the buckets, and a hash for each symbol
+            # from `first` on. The lowest bit of a hash marks the last one of its bucket. How many symbols there are isn't said.
+            start = self.tags[DT_GNU_HASH]
+            self.buckets, self.first, words, _shift = struct.unpack_from("<4I", image, start)
+            self.table = start + 16 + 8 * words
+            last = max((self.word(i) for i in range(self.buckets)), default=0)
+            while last >= self.first and not self.word(self.buckets + last - self.first) & 1:
+                last += 1
+            self.chains = max(last + 1, self.first)
+        else:
+            raise nso.BadModule(f"{label} has no table of its names that this kit can read")
 
     def word(self, index: int) -> int:
-        return struct.unpack_from("<I", self.image, self.tags[DT_HASH] + 4 * index)[0]
+        return struct.unpack_from("<I", self.image, self.table + 4 * index)[0]
 
     def symbol(self, index: int) -> tuple[bytes, int, int, int]:
         """name, info, visibility, section"""
@@ -50,6 +72,15 @@ class Module:
 
     def find(self, name: bytes) -> int | None:
         """The first symbol of this name that is defined here."""
+        if not self.old:
+            wanted = gnu_hash(name)
+            i = self.word(wanted % self.buckets) if self.buckets else 0
+            while i:
+                there = self.word(self.buckets + i - self.first)
+                if there | 1 == wanted | 1 and self.symbol(i)[0] == name and self.symbol(i)[3] not in (0, SHN_COMMON):
+                    return i
+                i = 0 if there & 1 else i + 1
+            return None
         i = self.word(2 + elf_hash(name) % self.buckets)
         while i:
             found, _info, _visibility, section = self.symbol(i)
@@ -100,18 +131,18 @@ def bind(user: Module, order: list[Module]) -> dict[str, str | None]:
 
 
 class Calls:
-    """Which function calls which, inside one module. Code without a symbol counts as one block per gap."""
+    """Which function calls which, inside one module. A function without a symbol, as nearly all inner ones are in newer
+    libraries, starts where the table for unwinding says so, or where something calls it. What is left counts as one block per gap."""
 
     def __init__(self, module: Module) -> None:
         image, tags = module.image, module.tags
         self.module = module
         self.functions = sorted(module.value(i) for i in range(1, module.chains) if module.symbol(i)[3] and module.symbol(i)[1] & 15 == 2)
-        self.starts = [f[0] for f in self.functions]
         slots = {}
         for at in range(tags[DT_JMPREL], tags[DT_JMPREL] + tags[DT_PLTRELSZ], 24):
             offset, info = struct.unpack_from("<QQ", image, at)
             slots[offset] = module.symbol(info >> 32)[0]
-        end = min(tags[t] for t in (DT_HASH, DT_STRTAB, DT_SYMTAB)) // 4
+        end = min(tags[t] for t in (DT_HASH, DT_GNU_HASH, DT_STRTAB, DT_SYMTAB) if t in tags) // 4
         code = struct.unpack_from(f"<{end}I", image, 0)
         # A function of another module is called through a stub: adrp x16, page; ldr x17, [x16, offset]; ...
         stubs = {}
@@ -123,6 +154,13 @@ class Calls:
                 slot = (4 * i & ~0xFFF) + (page << 12) + ((b >> 10 & 0xFFF) << 3)
                 if slot in slots:
                     stubs[4 * i] = slots[slot]
+        self.starts = [f[0] for f in self.functions]
+        called = {4 * (i + (w & 0x3FFFFFF) - ((w >> 25 & 1) << 26)) for i, w in enumerate(code) if w >> 26 == 0x25}
+        unnamed = sorted(a for a in called | set(nso.unwinding(image)) if 0 <= a < 4 * end and not self.block(a)[1])
+        self.starts = sorted({*self.starts, *unnamed})
+        after = dict(zip(self.starts, [*self.starts[1:], 4 * end]))
+        self.functions = sorted([*self.functions, *((a, after[a] - a) for a in unnamed)])  # (each up to the next one)
+        self.starts = [f[0] for f in self.functions]
         self.edges: dict[tuple[int, bool], set[tuple[int, bool] | bytes]] = {}
         for i, word in enumerate(code):
             if word >> 26 in (0x05, 0x25):  # b, bl
@@ -166,9 +204,10 @@ class Calls:
         return None
 
 
-def problems(game: list[Module], sdk: Module, ours: Module, order: list[Module], from_game: set[str]) -> list[str]:
+def problems(game: list[Module], sdk: Module, ours: Module, order: list[Module], from_game: set[str], known: set[str] = frozenset()) -> list[str]:
     """What would go wrong with our module among the game's. `game`: the game's own modules. `order`: all of them, as they
-    are loaded. `from_game`: the names that ours wants from the game itself."""
+    are loaded. `from_game`: the names that ours wants from the game itself. `known`: all that the kit has a function for, asked
+    for by this game or not."""
     found: list[str] = []
     if DT_PLTGOT in ours.tags:
         found.append("our module has a table that the linker would write to")
@@ -198,7 +237,8 @@ def problems(game: list[Module], sdk: Module, ours: Module, order: list[Module],
                 found.append("the game would also reach us by accident: " + " -> ".join(path))
     # A C name says nothing about its parameters. If the system's function calls something that we neither call nor replace,
     # we took it for another one.
+    known_too = {n.encode() for n in known}
     for name in sorted(ours_too):
-        if not name.startswith(b"_Z") and (strangers := calls.direct(name) - needed - ours_too):
+        if not name.startswith(b"_Z") and (strangers := calls.direct(name) - needed - ours_too - known_too):
             found.append(f"{name.decode()} is something else here: it calls {', '.join(sorted(s.decode() for s in strangers))}")
     return found

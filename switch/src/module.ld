@@ -28,6 +28,7 @@ SECTIONS
         *(.rodata .rodata.*)
     } :constants
     .hash     : { *(.hash) }
+    .gnu.hash : { *(.gnu.hash) }
     .dynsym   : { *(.dynsym) }
     .dynstr   : { *(.dynstr) }
     .rela.dyn : { *(.rela.dyn .rela.plt) }

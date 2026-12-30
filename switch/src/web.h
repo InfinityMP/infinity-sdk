@@ -141,6 +141,25 @@ static inline u32 json_lines(const char *json, const char *name, char *out, u32 
     return 0;
 }
 
+// The last certificate of a PEM text, as the bytes themselves (DER): of a chain, that is the one that the others hang on.
+// Returns its size, 0: there is none, or it doesn't fit.
+static inline u32 last_certificate(const char *pem, u8 *out, u32 cap) {
+    const char *at = 0, *v;
+    u32 bits = 0, have = 0, size = 0;
+    for (; *pem; pem++) if ((v = skip(pem, "-----BEGIN CERTIFICATE-----"))) at = v;
+    if (!at) return 0;
+    for (; *at && *at != '-'; at++) {
+        const int n = *at == '+' ? 62 : *at == '/' ? 63 : *at == '_' ? -1 : from_base64(*at);
+        if (n < 0 && *at != '=' && *at != '\n' && *at != '\r') return 0;
+        if (n < 0) continue;
+        bits = bits << 6 | (u32)n, have += 6;
+        if (have < 8) continue;
+        if (size == cap) return 0;
+        have -= 8, out[size++] = (u8)(bits >> have);
+    }
+    return skip(at, "-----END CERTIFICATE-----") ? size : 0;
+}
+
 // "<ip>:<port>" of a game server. The three ports after it are its own too.
 static inline _Bool read_endpoint(const char *s, Endpoint *out) {
     u32 ip = 0;

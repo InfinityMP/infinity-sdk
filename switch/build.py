@@ -162,12 +162,12 @@ def check(p: config.Patch, data: bytes, folder: str) -> None:
     known = next((b for b in p.builds if b["build_id"] == number), None)
     if not known:
         fail(f"facts.toml doesn't know the game in {folder}, build {number}. `build.py look` adds it")
-    if game.facts(g, known["version"]) != known:
+    if not game.same_facts(known, game.facts(g, known["version"])):
         fail(f"facts.toml says something else of version {known['version']} than the game itself. Let `build.py look` write it again")
     if g.title and g.title != p.game_id:
         fail(f"that game is {g.title}, and patch.toml says {p.game_id}")
     ours = link.Module("the patch", nso.in_memory(data))
-    if found := link.problems(g.own, g.sdk, ours, g.order(ours, p.slot), set(game.PLACES)):
+    if found := link.problems(g.own, g.sdk, ours, g.order(ours, p.slot), set(game.PLACES), game.covered()):
         fail("on the console this would go wrong:\n  " + "\n  ".join(found))
     print(f"check: version {known['version']} of the game will use the patch as planned, as far as that can be told without a console")
 
@@ -238,7 +238,7 @@ def look(a: argparse.Namespace) -> None:
 def make(a: argparse.Namespace) -> None:
     p = config.read(a.folder, a.version, a.authority)
     out = Path(a.out).resolve() if a.out else p.out or KIT.parent / "target" / "switch"
-    if missing := game.uncovered(p.builds):
+    if missing := game.uncovered(p.calls):
         fail("the game goes online through functions that this kit doesn't have yet, so it could reach somebody else than your server:\n  " + "\n  ".join(missing))
     if a.home and p.sign_in == "seat":
         fail('--home is not for sign_in = "seat": the seat server says where the game goes')

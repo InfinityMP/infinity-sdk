@@ -93,6 +93,9 @@ static int list_asked;
 static const char *pass_uid = UID, *game_server = "203.0.113.20:44300", *game_authority = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n";
 static const char *seats_host = "\r\nHost: " OFFICIAL_HOST "\r\n", *pass_for = "\r\n\r\n{\"aud\":\"" INF_SERVER_ADDRESS "\"}";
 static _Bool contains(const char *text, const char *part);
+static const char *nat_says = "44329", *friends_say = "[\"Bia\",\"Cid_2\"]";
+static int friends_asked;
+static _Bool pass_old;
 static void answer(const char *status, const char *body) {
     u32 n = 0;
     while (body[n]) n++;
@@ -135,12 +138,16 @@ static void answer_request(void) {
         add(&c, "{\"v\":1,\"sub\":\"testplayer\",\"uid\":\""), add(&c, pass_uid), add(&c, "\",\"name\":\"TestPlayer\",\"iat\":1700000000,\"exp\":1700000600}");
         add(&t, "{\"token\":\"nplnid1."), add_base64(&t, (const u8 *)claims, c.size), add(&t, ".SECRET-SIGNATURE\",\"name\":\"TestPlayer\"}");
         answer("200 OK", body);
+    } else if (!at_seats && skip(r, "GET /identity/v1/friends/names HTTP/1.1\r\n") && contains(r, "Authorization: Bearer nplnid1.") && contains(r, ".SECRET-SIGNATURE\r\n")) {
+        friends_asked++;
+        if (pass_old) { pass_old = 0, answer("401 Unauthorized", "{\"error\":{\"code\":\"TOKEN_INVALID\"}}"); return; }
+        add(&t, "{\"name\":\"TestPlayer\",\"uid\":\"" UID "\",\"friends\":"), add(&t, friends_say), add(&t, "}"), answer("200 OK", body);
     } else if (!at_seats && skip(r, "DELETE /identity/v1/presence HTTP/1.1\r\n") && contains(r, "Bearer SECRET-PRESENCE\r\n")) {
         signed_in--;
         answer("204 No Content", "");
     } else if (at_seats && skip(r, "GET /seat/v1/status HTTP/1.1\r\n")) {
         add(&t, "{\"lobbies\":{\"players\":{\"online\":2}},\"lobbyCa\":\""), add(&t, game_authority), add(&t, "\",\"lobbyEndpoint\":\""), add(&t, game_server);
-        add(&t, "\",\"seated\":2}"), answer("200 OK", body);
+        add(&t, "\",\"natPort\":"), add(&t, nat_says), add(&t, ",\"seated\":2}"), answer("200 OK", body);
     } else if (at_seats && skip(r, "POST /seat/v1/sessions HTTP/1.1\r\n") && contains(r, "\r\n\r\n{\"identityToken\":\"nplnid1.") && contains(r, ".SECRET-SIGNATURE\"}")) {
         if (seat_busy) { seat_busy--, answer("409 Conflict", "{\"error\":{\"code\":\"NAME_TAKEN\"}}"); return; }
         seats_taken++, seat_lost = 0;
@@ -227,10 +234,31 @@ int sdk_get_option(int fd, int level, int name, void *value, u32 *size) {
 i64 sdk_tick(void) { return clock_ms * 19200; }
 int sdk_get_error(void) { return last_error; }
 void sdk_set_error(int error) { last_error = error; }
-int sdk_address_info(const char *node, const char *service, const void *hints, void **out) {
+static _Bool typed_asked;
+int sdk_address_info(const char *node, const char *service, const void *hints, void **out, const void *options, u64 count) {
     (void)service, (void)hints;
-    copy_name(node), *out = asked_name;
-    return 0;
+    copy_name(node), *out = asked_name, typed_asked = 0;
+    return options || count;
+}
+int sdk_address_info_typed(const char *node, const char *service, const void *hints, void **out, const void *options, u64 count) {
+    const int result = sdk_address_info(node, service, hints, out, options, count);
+    typed_asked = 1;
+    return result;
+}
+static Message message_seen;
+i64 sdk_send_message(int fd, const Message *m, int flags) {
+    (void)fd, (void)flags;
+    message_seen = *m;
+    if (!read_address(m->name, m->name_size, &reached)) reached = (Endpoint){0, 0};
+    i64 size = 0;
+    for (int i = 0; i < m->count; i++) size += (i64)m->parts[i].size;
+    return sent_calls++, size;
+}
+i64 sdk_receive_message(int fd, Message *m, int flags) {
+    (void)fd, (void)flags;
+    memcpy(m->parts[0].base, incoming, m->parts[0].size);
+    if (m->name) make_address(m->name, incoming_from), m->name_size = 16;
+    return (i64)m->parts[0].size;
 }
 void *sdk_host_by_name_with(const char *name, const void *options, u64 count) { (void)options, (void)count; copy_name(name); return asked_name; }
 void sdk_connection_construct(void *connection) { (void)connection; construct_calls++; }
@@ -346,7 +374,12 @@ static void names(void) {
         CHECK(inf_address_info(refused[i], 0, 0, &out) == 4 && !out);
         CHECK(!inf_host_by_name_with(refused[i], 0, 0) && !inf_host_by_name(refused[i]));
     }
+    for (u32 i = 0; i < sizeof refused / sizeof *refused; i++) {
+        CHECK((out = &out, inf_address_info_c(refused[i], 0, 0, &out)) == 4 && !out && (out = &out, inf_address_info_typed(refused[i], 0, 0, &out)) == 4 && !out);
+    }
     CHECK(same(asked_name, "untouched"));  // no refused name reached the system
+    CHECK(!inf_address_info_c("10.0.0.8", 0, 0, &out) && same(asked_name, "10.0.0.8") && !typed_asked);
+    CHECK(!inf_address_info_typed("10.0.0.9", 0, 0, &out) && same(asked_name, "10.0.0.9") && typed_asked);
     CHECK(!inf_address_info(0, "80", 0, &out) && !inf_host_by_name_with(0, 0, 0) && !inf_host_by_name(0));
     CHECK(!inf_membership(0));
 }
@@ -371,7 +404,121 @@ static void sockets(void) {
         CHECK(inf_receive_from(5, data, 16, 0, a, &size) == 16 && read_address(a, size, &seen) && seen.ip == players[i].ip && seen.port == players[i].port && data[12] == 12);
     }
     CHECK(inf_send_to(5, "hello", 5, 0, 0, 0) == 5 && inf_receive_from(5, data, 16, 0, 0, 0) == 16);
+    // The newer forms do the same.
+    make_address(a, players[0]), incoming_from = players[0];
+    u32 size = 16;
+    CHECK(inf_send_to_typed(5, "hello", 5, 0, a, 16) == 5 && reached.ip == players[0].ip && inf_receive_from_typed(5, data, 16, 0, a, &size) == 16 && size == 16);
+    // A connection's data in parts, without an address, and a player's packet.
+    Part parts[2] = {{data, 7}, {data + 7, 5}};
+    Message m = {.parts = parts, .count = 2};
+    reached = (Endpoint){1, 1};
+    CHECK(inf_send_message(5, &m, 0) == 12 && !reached.ip && message_seen.parts == parts && inf_receive_message(5, &m, 0) == 7 && !m.name);
+    m.name = a, m.name_size = 16;
+    CHECK(inf_send_message(5, &m, 0) == 12 && reached.ip == players[0].ip && message_seen.name == a);
+    CHECK(inf_receive_message(5, &m, 0) == 7 && a[7] == 7);
 }
+
+// The server's authority, for a game with a TLS of its own.
+static void authorities(void) {
+    static _Alignas(8) u8 room[13000];
+    static const u8 der[] = {1, 2, 3, 0xFB, 0xFF};
+    static const int all = -1;
+    u8 out[8];
+    Certificate *c = 0;
+    u32 size = 1;
+    CHECK(last_certificate("x\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nAQ\nID+/8=\n-----END CERTIFICATE-----\n", out, 8) == 5);
+    for (u32 i = 0; i < 5; i++) CHECK(out[i] == der[i]);
+    static const char *const none[] = {"", "x", "-----BEGIN CERTIFICATE-----\nAAAA", "-----BEGIN CERTIFICATE-----\nA*AA\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nAAAAAAAAAAAA\n-----END CERTIFICATE-----\n"};
+    for (u32 i = 0; i < sizeof none / sizeof *none; i++) CHECK(!last_certificate(none[i], out, 8));
+    if (!authority_size) return;
+    CHECK(!inf_authorities_size(&size, &all, 1) && size == 0x34);
+    CHECK(inf_authorities(&c, room, size - 4, &all, 1) == CANCELLED && !c);
+    CHECK(!inf_authorities(&c, room, size, &all, 1) && (u8 *)c == room && c[0].id > 0 && c[0].status == 1 && c[0].size == 3 && c[0].data == room + 0x30 && !c[0].data[0]);
+    CHECK(c[1].id == -1 && !c[1].size && !c[1].data);
+#if INF_SIGN_IN == BY_SEAT
+    // Asked before anybody signed in: that is done first. When it fails there is no certificate, and the next question tries again.
+    for (int i = 0; i < 2; i++) {
+        seat_path[0] = 0, authority_size = 0, pass_state = PASS_NONE, web_down = !i;
+        CHECK(inf_authorities_size(&size, &all, 1) == (i ? 0 : CANCELLED) && size == (i ? 0x34 : 0));
+    }
+#endif
+}
+
+#if INF_FRIENDS
+static void friends_test(void) {
+    static u8 profiles[3 * 0x100], records[2 * 0x200];
+    FriendsRequest r;
+    u64 numbers[4] = {0}, size = 5;
+    int count = 9;
+    _Bool done = 1;
+    inf_friends_request(&r);
+    CHECK(inf_friends_result(&r) && inf_friends_list(&count, numbers, 0, 4, 0) == UNAVAILABLE && !count && !friends_asked);
+    // The first question waits for Identity, without holding the game up.
+    CHECK(!inf_friends_ensure(&r) && !inf_friends_done(&r, &done) && !done && inf_friends_result(&r) == UNAVAILABLE);
+    for (int i = 0; i < 3 && !done; i++) sdk_sleep(0), inf_friends_done(&r, &done);
+    CHECK(done && !inf_friends_result(&r) && friends_asked == 1);
+    CHECK(!inf_friends_list(&count, numbers, 0, 4, 0) && count == 2 && numbers[0] == named_number(INF_ACCOUNT, "bia") && numbers[1] == named_number(INF_ACCOUNT, "Cid_2"));
+    CHECK(!inf_friends_list(&count, numbers + 2, 1, 1, 0) && count == 1 && numbers[2] == numbers[1] && !inf_friends_list(&count, numbers, 2, 4, 0) && !count);
+    numbers[2] = 77;
+    CHECK(!inf_friends_profiles(&r, profiles, numbers, 3) && !inf_friends_done(&r, &done) && done && !inf_friends_result(&r));
+    CHECK(profiles[0xD0] && same((char *)profiles + 8, "Bia") && profiles[0x1D0] && same((char *)profiles + 0x108, "Cid_2") && !profiles[0x2D0] && !profiles[0x208]);
+    CHECK(!inf_friends_update(records, numbers + 1, 2) && *(u64 *)records == numbers[1] && *(u64 *)(records + 0x10) == numbers[1] && same((char *)records + 0x18, "Cid_2") && records[0x128] && !records[0x328]);
+    CHECK(!inf_friends_picture(records, &size, 0, 0) && !size && inf_met_key(records, 1) && inf_met(0, 0, 0));
+    // Asked again within a minute: what is known. After that Identity is asked again, and the game goes on with what is known.
+    CHECK(!inf_friends_ensure(&r) && !inf_friends_done(&r, &done) && done);
+    sdk_sleep(0);
+    CHECK(friends_asked == 1);
+    for (int i = 0; i < 600; i++) sdk_sleep(0);
+    friends_say = "[]", pass_old = 1;
+    CHECK(!inf_friends_ensure(&r) && !inf_friends_done(&r, &done) && done && !inf_friends_list(&count, numbers, 0, 4, 0) && count == 2);
+    sdk_sleep(0);
+    CHECK(friends_asked == 3 && !signed_in && !inf_friends_list(&count, numbers, 0, 4, 0) && !count);  // the pass had run out: a new one
+    // An answer that is damaged, or none, changes nothing.
+    static const char *const damaged[] = {"[\"Bia\"", "null", "[\"B\\u0069a\"]"};
+    for (u32 d = 0; d < 4; d++) {
+        friends_say = "[\"Bia\"]";
+        CHECK(take_friends("{\"friends\":[\"Bia\"]}"));
+        web_down = d == 3;
+        if (d < 3) friends_say = damaged[d];
+        for (int i = 0; i < 600; i++) sdk_sleep(0);
+        CHECK(!inf_friends_ensure(&r));
+        for (int i = 0; i < 2; i++) sdk_sleep(0);
+        CHECK(!inf_friends_result(&r) && !inf_friends_list(&count, numbers, 0, 4, 0) && count == 1);
+    }
+    web_down = 0;
+    CHECK(!take_friends("{\"friends\":[\"Bia\"") && take_friends("{\"friends\":[\"Bia\",\"ANameOfMoreThanThirtyTwoCharacters\",\"\"],\"friendAccounts\":[{\"name\":\"X\"}]}") && friend_count == 1);
+}
+#endif
+
+#if INF_NEWS_COUNT
+static void news_test(void) {
+    static char folders[4][32];
+    static const u8 digest[16] = {0x6e, 0x92, 0xa7, 0x74, 0xb9, 0xe9, 0xb3, 0xa8, 0xa0, 0xd0, 0x5e, 0xa5, 0x3f, 0xae, 0x54, 0xce};
+    NewsProgress p;
+    NewsEntry e[2];
+    u64 folder, file, got;
+    int count;
+    char text[16] = "", path[64];
+    Text t = text_in(path, sizeof path);
+    add(&t, news_folders[0]), add(&t, "/none.txt");
+    inf_news_start(), inf_news_folder(&folder), inf_news_file(&file), inf_news_progress(&p);
+    CHECK(!inf_news_progress_status(&p) && inf_news_folder_open(&folder, news_folders[0]) == 0xA07A && inf_news_list(&count, folders, 4) && !count);
+    CHECK(!inf_news_get(&p, news_folders[0]) && inf_news_progress_status(&p) == 9 && !inf_news_progress_result(&p) && inf_news_progress_size(&p) == 8);
+    CHECK(!inf_news_get(&p, "elsewhere") && inf_news_progress_status(&p) == 9 && inf_news_progress_result(&p) == NEWS_NONE);
+    CHECK(!inf_news_mount() && !inf_news_list(&count, folders, 4) && count == INF_NEWS_COUNT && same(folders[0], news_folders[0]));
+    CHECK(!inf_news_list(&count, folders, 1) && count == 1);
+    CHECK(inf_news_folder_open(&folder, "elsewhere") == NEWS_NONE && inf_news_folder_read(&folder, &count, e, 2) == NEWS_NONE);
+    CHECK(!inf_news_folder_open(&folder, news_folders[0]) && !inf_news_folder_read(&folder, &count, e, 0) && !count && !inf_news_folder_read(&folder, &count, e, 2) && count == 1);
+    CHECK(same(e[0].name, "none.txt") && e[0].size == 8 && !inf_news_folder_read(&folder, &count, e, 2) && !count);
+    for (u32 i = 0; i < 16; i++) CHECK(e[0].digest[i] == digest[i]);
+    CHECK(inf_news_file_open(&file, news_folders[0]) && inf_news_file_open(&file, "elsewhere/none.txt") && inf_news_file_read(&file, &got, 0, text, 16) && !inf_news_file_size(&file));
+    CHECK(!inf_news_file_open(&file, path) && inf_news_file_size(&file) == 8 && !inf_news_file_read(&file, &got, 0, text, 15) && got == 8 && same(text, "no news\n"));
+    CHECK(!inf_news_file_read(&file, &got, 6, text, 1) && got == 1 && text[0] == 's' && !inf_news_file_read(&file, &got, 8, text, 1) && !got);
+    inf_news_file_close(&file), inf_news_folder_close(&folder), inf_news_unmount();
+    CHECK(inf_news_file_open(&file, path) && !file && !folder);
+    inf_news_folder_end(&folder), inf_news_file_end(&file), inf_news_progress_update(&p), inf_news_progress_end(&p);
+}
+#endif
 
 static void game(void) {
     for (u32 b = 0; b < sizeof builds / sizeof *builds; b++) {
@@ -421,6 +568,15 @@ static void another_build(void) {
     incoming_from = (Endpoint){INF_SERVER_IP, 44302};
     CHECK(inf_receive_from(5, data, 16, 0, a, &from_size) == 16 && read_address(a, 16, &seen) && seen.port == 44302);
     CHECK(inf_tls_create(a, &context) == CANCELLED && !trust_calls && !construct_calls);
+    Certificate *c = 0;
+    CHECK(inf_authorities_size(&from_size, 0, 0) == CANCELLED && !from_size && inf_authorities(&c, data, 16, 0, 0) == CANCELLED && !c);
+#if INF_FRIENDS
+    FriendsRequest r;
+    CHECK(inf_friends_ensure(&r) == UNAVAILABLE && inf_friends_result(&r) == UNAVAILABLE);
+#endif
+#if INF_NEWS_COUNT
+    CHECK(inf_news_mount() == NEWS_NONE);
+#endif
 }
 
 static void login_files(void) {
@@ -435,6 +591,9 @@ static void login_files(void) {
     for (u32 i = 0; i < sizeof damaged / sizeof *damaged; i++) CHECK(!read_login(damaged[i], &l));
     CHECK(read_login(LOGIN, &l) && same(l.name, "TestPlayer") && same(l.key, KEY) && same(l.uid, UID));
     CHECK(account_number(UID) == 0x08123456789abcd8ull);  // the PC mod's own test has the same pair
+
+    CHECK(named_number("seattest-user/", "TestPlayer") == 0x25634efa12b95fa6ull && named_number("seattest-user/", "testplayer") == 0x25634efa12b95fa6ull);
+    CHECK(named_number("a-longer-name-of-a-mod-than-anybody-has/", "ANameOfThirtyTwoCharacters-12345") == 0x7dd43e09625d5771ull);
 
     char v[16];
     CHECK(json_value("{\"a\":\"token\",\"token\": \"x-1\",\"n\" : 42}", "token", v, sizeof v) && same(v, "x-1"));
@@ -728,7 +887,7 @@ static void account(void) {
     CHECK(inf_ensure(0) == CANCELLED);
     login_file = LOGIN;
     CHECK(!inf_nickname(&name, 0) && same(name.text, "TestPlayer") && files_closed == 2);
-    CHECK(!inf_available(&yes, 0) && yes && !inf_ensure(0) && !inf_account_id(&id, 0) && id == account_number(UID) && files_closed == 2);
+    CHECK(!inf_available(&yes, 0) && yes && !inf_ensure(0) && !inf_account_id(&id, 0) && id == (INF_ACCOUNT[0] ? named_number(INF_ACCOUNT, "TestPlayer") : account_number(UID)) && files_closed == 2);
     CHECK(!web_calls);
 
     first_lookups();
@@ -758,7 +917,7 @@ static void account(void) {
 #endif
     CHECK(ask_token() && ask_token());
 #if INF_SIGN_IN == BY_SEAT
-    CHECK(server.ip == INF_SERVER_IP && server.port == INF_SERVER_PORT && same(authority, INF_AUTHORITY) && authority_size == sizeof INF_AUTHORITY - 1);
+    CHECK(nat_port == 44329 && server.ip == INF_SERVER_IP && server.port == INF_SERVER_PORT && same(authority, INF_AUTHORITY) && authority_size == sizeof INF_AUTHORITY - 1);
     u32 opened = web_opened;
     CHECK(same(got_token, "SECRET-TICKET-1") && seats_taken == 1 && seats_kept == 1);  // asked twice, still the same seat
     for (int i = 0; i < 1000; i++) sdk_sleep(0);  // 100 seconds
@@ -1187,7 +1346,13 @@ __declspec(dllexport) const char *run_tests(int *failed) {
     log_flush();
     CHECK(log_size && sent_log_size == log_size);
     log_settled = 1, active = 1;
-    login_files(), choices(), lists(), refusals(), answers(), lookups(), account(), chosen_server(), unknown_game(), slow_web(), names(), sockets(), game_tests(), others(), relays(), tls(), logs();
+    login_files(), choices(), lists(), refusals(), answers(), lookups(), account(), chosen_server(), unknown_game(), slow_web(), names(), sockets(), authorities(), game_tests(), others(), relays(), tls(), logs();
+#if INF_FRIENDS
+    friends_test();
+#endif
+#if INF_NEWS_COUNT
+    news_test();
+#endif
     report[report_size] = 0;
     *failed = failures;
     return report;

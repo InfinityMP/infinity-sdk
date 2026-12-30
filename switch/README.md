@@ -28,8 +28,9 @@ In a build of the game that you didn't prepare it for, it keeps the game offline
 
 What stays yours: finding out how the game goes online, a server that speaks its protocol, and testing it on your own console.
 
-What it can't do yet: friends, invitations, rooms and leaderboards. It also can't help a game that brings a TLS of its own,
-or that uses online functions which this kit doesn't have. `look` tells you, and `make` refuses such a game.
+What it can't do yet: invitations, rooms and leaderboards. A game that brings a TLS of its own works if it takes the authorities it
+trusts from the system. It also can't help a game that uses online functions which this kit doesn't have. `look` tells you, and
+`make` refuses such a game.
 
 ## What you need
 
@@ -74,6 +75,16 @@ After an update of the game, do the same with the new files: the patch then work
 These are optional: `licence`, a file with your own licence, and `source`, where the source code is, both for the zip. `out` is
 another folder to build in, seen from `patch.toml`. `identity` and `directory` are another Identity service and another directory
 (a Beholder) than Infinity's.
+
+Some games ask the console for more than a connection. Without these settings the console itself answers, as before:
+
+| Setting | What it does |
+| --- | --- |
+| `account` | The game takes the player's account number from the patch, made from this text and the gamertag. Your server must know the player by the same one: [`numbers.h`](src/numbers.h) says how it is made. A server with npln-protocol can do it that way |
+| `friends = true` | The game's friends are the player's friends on Infinity, with the numbers that `account` gives them. It learns their names, not whether they play |
+| `news` | Folders of the console's news service that the game waits for before it goes online. Each has one file, without any news |
+
+`look` writes down which of these the game asks for, and `make` refuses a setting that the game has no use for.
 
 **3. Build it, and check it against your copy.**
 

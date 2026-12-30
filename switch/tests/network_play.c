@@ -87,7 +87,15 @@ u32 sdk_ip_config(u8 ip[4], u8 mask[4], u8 router[4], u8 dns[4], u8 dns2[4]) {
 }
 
 // What the game calls, and this test doesn't.
-int sdk_address_info(const char *node, const char *service, const void *hints, void **out) { (void)node, (void)service, (void)hints, (void)out; return 4; }
+int sdk_address_info(const char *node, const char *service, const void *hints, void **out, const void *options, u64 count) {
+    (void)node, (void)service, (void)hints, (void)out, (void)options, (void)count;
+    return 4;
+}
+int sdk_address_info_typed(const char *node, const char *service, const void *hints, void **out, const void *options, u64 count) {
+    return sdk_address_info(node, service, hints, out, options, count);
+}
+i64 sdk_send_message(int fd, const Message *m, int flags) { (void)fd, (void)m, (void)flags; return -1; }
+i64 sdk_receive_message(int fd, Message *m, int flags) { (void)fd, (void)m, (void)flags; return -1; }
 void *sdk_host_by_name_with(const char *name, const void *options, u64 count) { (void)name, (void)options, (void)count; return 0; }
 void sdk_connection_construct(void *connection) { (void)connection; }
 u32 sdk_connection_create(void *connection, void *context) { (void)connection, (void)context; return 1; }
