@@ -27,6 +27,7 @@
 #include "choice.h"
 #include "dns.h"
 #include "listing.h"
+#include "numbers.h"
 #if INF_RELAY
 #include "relay.h"
 #endif
@@ -104,10 +105,18 @@ i64 sdk_send_to(int fd, const void *data, u64 size, int flags, const void *to, u
     NAME("_ZN2nn6socket6detail6SendToEiPKvmiPK8sockaddrj");
 i64 sdk_receive_from(int fd, void *data, u64 size, int flags, void *from, u32 *from_size)
     NAME("_ZN2nn6socket6detail8RecvFromEiPvmiP8sockaddrPj");
+// A message in parts. `name`: the address, if it has one.
+typedef struct { void *base; u64 size; } Part;
+typedef struct { u8 *name; u32 name_size; Part *parts; int count; void *control; u32 control_size; int flags; } Message;
+i64 sdk_send_message(int fd, const Message *m, int flags) NAME("_ZN2nn6socket7SendMsgEiPK6msghdri");
+i64 sdk_receive_message(int fd, Message *m, int flags) NAME("_ZN2nn6socket7RecvMsgEiP6msghdri");
 int sdk_get_option(int fd, int level, int name, void *value, u32 *size) NAME("nnsocketGetSockOpt");
 int sdk_get_error(void) NAME("nnsocketGetLastErrno");
 void sdk_set_error(int error) NAME("nnsocketSetLastErrno");
-int sdk_address_info(const char *node, const char *service, const void *hints, void **out) NAME("nnsocketGetAddrInfo");
+int sdk_address_info(const char *node, const char *service, const void *hints, void **out, const void *options, u64 count)
+    NAME("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_PKNS0_14ResolverOptionEm");
+int sdk_address_info_typed(const char *node, const char *service, const void *hints, void **out, const void *options, u64 count)
+    NAME("_ZN2nn6socket6detail11GetAddrInfoEPKcS3_PKNS0_8AddrInfoEPPS4_PKNS0_14ResolverOptionEm");
 void *sdk_host_by_name_with(const char *name, const void *options, u64 count)
     NAME("_ZN2nn6socket13GetHostByNameEPKcPKNS0_14ResolverOptionEm");
 void sdk_connection_construct(void *connection) NAME("_ZN2nn3ssl10ConnectionC1Ev");
@@ -275,6 +284,13 @@ static _Alignas(4096) u8 thread_stack[0x10000];
 
 // The thread's own, too large for its stack.
 static char ask_body[1600], ask_answer[48 * 1024], ask_bearer[512], ask_pass[1400], ask_claims[1024];
+#if INF_FRIENDS
+static char friends_pass[sizeof ask_pass];  // kept for as long as it is good, to ask for the friends again
+#endif
+static void forget_answers(void) {
+    memset(ask_body, 0, sizeof ask_body), memset(ask_answer, 0, sizeof ask_answer), memset(ask_bearer, 0, sizeof ask_bearer);
+    memset(ask_pass, 0, sizeof ask_pass), memset(ask_claims, 0, sizeof ask_claims);
+}
 
 // ---- The web: only Infinity's Identity service and directory, and the server that the game plays on ----
 
@@ -412,6 +428,9 @@ static _Bool get_pass(void) {
     char uid[33];
     good = good && read_pass(ask_pass, ask_claims, sizeof ask_claims) && json_value(ask_claims, "uid", uid, sizeof uid);
     for (u32 i = 0; good && i < 32; i++) good = uid[i] == login.uid[i];  // the game was told this account's number
+#if INF_FRIENDS
+    if (good) memcpy(friends_pass, ask_pass, sizeof friends_pass);
+#endif
     return good;
 }
 
@@ -453,6 +472,8 @@ static _Bool get_server(void) {
     if (!INF_HOME && !dns_public_address(e.ip)) return 0;  // never into the player's own home
     lock();
     authority_size = json_lines(ask_answer, "lobbyCa", authority, sizeof authority);
+    const u64 nat = json_value(ask_answer, "natPort", where, sizeof where) ? number_of(where) : 0;
+    nat_port = nat <= 65535 ? (u16)nat : 0;
     const _Bool good = skip(authority, "-----BEGIN CERTIFICATE-----") != 0;
     __atomic_store(&server, &e, __ATOMIC_RELEASE);
     unlock();
@@ -531,8 +552,11 @@ static void find_early(void) {
 }
 #endif
 
-static void login_step(void) {
-    sdk_sleep(100 * MILLISECOND);
+#if INF_FRIENDS
+static void friends_step(void);
+#endif
+
+static void pass_step(void) {
 #if INF_SIGN_IN != BY_SEAT
     find_early();
 #endif
@@ -548,9 +572,16 @@ static void login_step(void) {
 #endif
     LOG(put(good ? "login: ready, " : "login: failed, "), put_number(good ? pass_size : 0, 10));
     log_flush();
-    memset(ask_body, 0, sizeof ask_body), memset(ask_answer, 0, sizeof ask_answer), memset(ask_bearer, 0, sizeof ask_bearer);
-    memset(ask_pass, 0, sizeof ask_pass), memset(ask_claims, 0, sizeof ask_claims);
+    forget_answers();
     __atomic_store_n(&pass_state, good ? PASS_THERE : PASS_FAILED, __ATOMIC_RELEASE);
+}
+
+static void login_step(void) {
+    sdk_sleep(100 * MILLISECOND);
+    pass_step();
+#if INF_FRIENDS
+    friends_step();
+#endif
 }
 
 static void login_thread(void *unused) {
@@ -622,7 +653,7 @@ EXPORT u32 inf_account_id(u64 *out, const void *user)
 u32 inf_account_id(u64 *out, const void *user) {
     (void)user;
     _Bool in = have_login();
-    *out = in ? account_number(login.uid) : 0;
+    *out = !in ? 0 : INF_ACCOUNT[0] ? named_number(INF_ACCOUNT, login.name) : account_number(login.uid);
     return in ? 0 : CANCELLED;
 }
 
@@ -692,6 +723,13 @@ u32 inf_token(u64 *size, char *buffer, u64 capacity, const void *user) {
     return in ? 0 : CANCELLED;
 }
 
+#if INF_FRIENDS
+#include "friends.h"
+#endif
+#if INF_NEWS_COUNT
+#include "news.h"
+#endif
+
 // ---- Names ----
 
 #if INF_SIGN_IN != BY_SEAT
@@ -737,16 +775,26 @@ static const char *resolve(const char *name, char out[16]) {
     return out;
 }
 
-EXPORT int inf_address_info(const char *node, const char *service, const void *hints, void **out)
-    NAME("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_");
-int inf_address_info(const char *node, const char *service, const void *hints, void **out) {
+// `typed`: the newer form, whose list has the system's own types in it. The game gives it back to the function that goes with it.
+static int address_info(const char *node, const char *service, const void *hints, void **out, _Bool typed) {
     char text[16];
     if (node && !(node = resolve(node, text))) {
         *out = 0;
         return 4;  // EAI_FAIL
     }
-    return sdk_address_info(node, service, hints, out);
+    return typed ? sdk_address_info_typed(node, service, hints, out, 0, 0) : sdk_address_info(node, service, hints, out, 0, 0);
 }
+
+EXPORT int inf_address_info(const char *node, const char *service, const void *hints, void **out)
+    NAME("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_");
+int inf_address_info(const char *node, const char *service, const void *hints, void **out) { return address_info(node, service, hints, out, 0); }
+
+EXPORT int inf_address_info_c(const char *node, const char *service, const void *hints, void **out) NAME("nnsocketGetAddrInfo");
+int inf_address_info_c(const char *node, const char *service, const void *hints, void **out) { return address_info(node, service, hints, out, 0); }
+
+EXPORT int inf_address_info_typed(const char *node, const char *service, const void *hints, void **out)
+    NAME("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_");
+int inf_address_info_typed(const char *node, const char *service, const void *hints, void **out) { return address_info(node, service, hints, out, 1); }
 
 static void *host_by_name(const char *name, const void *options, u64 count) {
     char text[16];
@@ -884,9 +932,7 @@ static i64 relay_receive(int fd, void *data, u64 size, int flags, u8 *from, u32 
     return got;
 }
 #endif
-EXPORT i64 inf_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32 to_size)
-    NAME("_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj");
-i64 inf_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32 to_size) {
+static i64 do_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32 to_size) {
     Endpoint real;
     if (!active || !read_address(to, to_size, &real)) return sdk_send_to(fd, data, size, flags, to, to_size);
     u8 copy[16];
@@ -907,9 +953,16 @@ i64 inf_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32
     return sent;
 }
 
-EXPORT i64 inf_receive_from(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size)
-    NAME("_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj");
-i64 inf_receive_from(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size) {
+EXPORT i64 inf_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32 to_size)
+    NAME("_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj");
+i64 inf_send_to(int fd, const void *data, u64 size, int flags, const u8 *to, u32 to_size) { return do_send_to(fd, data, size, flags, to, to_size); }
+
+// (the newer form: an address with the system's own types is the same bytes)
+EXPORT i64 inf_send_to_typed(int fd, const void *data, u64 size, int flags, const u8 *to, u32 to_size)
+    NAME("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj");
+i64 inf_send_to_typed(int fd, const void *data, u64 size, int flags, const u8 *to, u32 to_size) { return do_send_to(fd, data, size, flags, to, to_size); }
+
+static i64 do_receive_from(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size) {
 #if INF_RELAY
     i64 got = active ? relay_receive(fd, data, size, flags, from, from_size) : sdk_receive_from(fd, data, size, flags, from, from_size);
 #else
@@ -919,6 +972,38 @@ i64 inf_receive_from(int fd, void *data, u64 size, int flags, u8 *from, u32 *fro
     if (!active || got <= 0 || !from || !from_size || !read_address(from, *from_size, &sender)) return got;
     log_peer(0, sender, got);
     if (udp_in(server, &sender, data, got)) put_sender(from, sender);
+    return got;
+}
+
+EXPORT i64 inf_receive_from(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size)
+    NAME("_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj");
+i64 inf_receive_from(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size) { return do_receive_from(fd, data, size, flags, from, from_size); }
+
+EXPORT i64 inf_receive_from_typed(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size)
+    NAME("_ZN2nn6socket8RecvFromEiPvmNS0_7MsgFlagEPNS0_8SockAddrEPj");
+i64 inf_receive_from_typed(int fd, void *data, u64 size, int flags, u8 *from, u32 *from_size) { return do_receive_from(fd, data, size, flags, from, from_size); }
+
+// Messages in parts: mostly of connections, which have no address in them and pass as they are. The relay has no part in these.
+EXPORT i64 inf_send_message(int fd, const Message *m, int flags) NAME("nnsocketSendMsg");
+i64 inf_send_message(int fd, const Message *m, int flags) {
+    Endpoint real;
+    if (!active || !read_address(m->name, m->name_size, &real) || !udp_out(server, &real)) return sdk_send_message(fd, m, flags);
+    i64 size = 0;
+    for (int i = 0; i < m->count; i++) size += (i64)m->parts[i].size;
+    if (!real.ip) return size;  // lost on the way, as in do_send_to
+    u8 copy[16];
+    Message to = *m;
+    make_address(copy, real), to.name = copy, to.name_size = sizeof copy;
+    return sdk_send_message(fd, &to, flags);
+}
+
+EXPORT i64 inf_receive_message(int fd, Message *m, int flags) NAME("nnsocketRecvMsg");
+i64 inf_receive_message(int fd, Message *m, int flags) {
+    const i64 got = sdk_receive_message(fd, m, flags);
+    Endpoint sender;
+    if (!active || got <= 0 || !read_address(m->name, m->name_size, &sender)) return got;
+    const _Bool whole = m->count > 0 && m->parts[0].size >= (u64)got;
+    if (udp_in(server, &sender, whole ? m->parts[0].base : 0, whole ? got : 0)) put_sender(m->name, sender);
     return got;
 }
 
@@ -968,6 +1053,47 @@ u32 inf_tls_handshake(void *connection, u32 *size, u32 *count) {
         log_flush();
     }
     return result;
+}
+
+// A game with a TLS of its own asks the console for the authorities that it knows, by their numbers. Whichever it asks for, it gets the
+// server's own and no other. As the system does it: one buffer with a row for each, one more row that ends them, then the certificates.
+typedef struct { int id, status; u64 size; const u8 *data; } Certificate;
+#define CERTIFICATE_ROWS (2 * sizeof(Certificate))
+#define CERTIFICATE_ID 0x7E000000  // nobody else's
+
+// 0: none is known. The game is told that it can't have any now, and asks again for its next connection.
+static u32 own_authority(u8 *out, u32 room) {
+#if INF_SIGN_IN == BY_SEAT
+    // Only the seat server knows it, and the game may ask before it signs in. It waits, as it would for its token.
+    if (active && !authority_size && (pass_pending() || pass_start())) pass_wait();
+#endif
+    lock();
+    const u32 size = active && authority_size ? last_certificate(authority, out, room) : 0;
+    unlock();
+    return size;
+}
+
+EXPORT u32 inf_authorities_size(u32 *out, const int *ids, u32 count)
+    NAME("_ZN2nn3ssl14BuiltInManager28GetBuiltInCertificateBufSizeEPjPNS0_15CaCertificateIdEj");
+u32 inf_authorities_size(u32 *out, const int *ids, u32 count) {
+    (void)ids, (void)count;
+    static u8 room[12 * 1024];  // (only its size counts, and two threads write the same)
+    const u32 size = own_authority(room, sizeof room);
+    *out = size ? (u32)CERTIFICATE_ROWS + ((size + 3) & ~3u) : 0;
+    return size ? 0 : CANCELLED;
+}
+
+EXPORT u32 inf_authorities(Certificate **out, u8 *buffer, u32 room, const int *ids, u32 count)
+    NAME("_ZN2nn3ssl14BuiltInManager22GetBuiltInCertificatesEPPNS0_26BuiltInCertificateInfoBaseEPhjPNS0_15CaCertificateIdEj");
+u32 inf_authorities(Certificate **out, u8 *buffer, u32 room, const int *ids, u32 count) {
+    (void)ids, (void)count;
+    const u32 size = room > CERTIFICATE_ROWS ? own_authority(buffer + CERTIFICATE_ROWS, room - (u32)CERTIFICATE_ROWS) : 0;
+    LOG(put("tls: the game asks for authorities, gets "), put_number(size, 10), put(" bytes"));
+    if (!size) return CANCELLED;
+    const Certificate rows[2] = {{CERTIFICATE_ID, 1, size, buffer + CERTIFICATE_ROWS}, {-1, -1, 0, 0}};  // 1: to be trusted
+    memcpy(buffer, rows, sizeof rows);
+    *out = (Certificate *)(void *)buffer;
+    return 0;
 }
 
 __attribute__((used)) void _init(void) {

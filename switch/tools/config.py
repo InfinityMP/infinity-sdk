@@ -2,6 +2,7 @@
 """patch.toml and facts.toml: read, checked, and turned into the settings that src/module.c is compiled with."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -14,13 +15,15 @@ from pathlib import Path
 import game
 
 INFINITY, DIRECTORY = "https://id.infinitymp.dev", "https://beholder.infinitymp.dev"
+NEWS_TEXT = b"no news\n"  # what is in the one file of each news folder
 SIGN_IN = {"pass": 0, "token": 1, "seat": 2}  # as in module.c
 # What the Infinity app and Infinity's site take in patch.json. A pre-release's numbers have no zero in front either.
 NAME = r"[ !#-\[\]-z|~\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u017f\u2013\u2014\u2019\u2122\u00ae]+"
 NUMBER, WORD = r"(0|[1-9]\d{0,8})", r"(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}(-{WORD}(\.{WORD})*)?"
 KEYS = {"name": str, "version": str, "version_file": str, "app": str, "game_id": str, "slot": int, "files": str, "authority": str, "certificate_name": str,
-        "sign_in": str, "identity": str, "directory": str, "licence": str, "source": str, "out": str, "route": list, "relay": dict}
+        "sign_in": str, "identity": str, "directory": str, "licence": str, "source": str, "out": str, "route": list, "relay": dict,
+        "account": str, "friends": bool, "news": list}
 
 
 class Wrong(ValueError):
@@ -54,6 +57,9 @@ class Patch:
     out: Path | None = None
     routes: list[Route] = field(default_factory=list)
     relay: tuple[bytes, int] | None = None
+    account: str = ""
+    friends: bool = False
+    news: list[str] = field(default_factory=list)
 
     @property
     def own_file(self) -> Path | None:
@@ -67,7 +73,9 @@ class Patch:
 
     @property
     def calls(self) -> set[str]:
-        return {n for b in self.builds for n in b["calls"]}
+        """What the module takes over, or should: what the game calls to go online, and the extras that patch.toml asks for."""
+        wanted = {"friends": self.friends, "news": bool(self.news)}
+        return {n for b in self.builds for n in (*b["calls"], *(e for e in b.get("extras", ()) if wanted[game.extra(e)]))}
 
 
 def steps(table: object, what: str) -> dict[int, int]:
@@ -93,7 +101,7 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
         if key not in KEYS:
             raise Wrong(f"{path}: there is no setting {key!r}")
         if type(value) is not KEYS[key]:
-            raise Wrong(f"{path}: {key} is {'a table' if KEYS[key] is dict else 'a list of tables' if KEYS[key] is list else 'a number' if KEYS[key] is int else 'a text'}")
+            raise Wrong(f"{path}: {key} is {'a table' if KEYS[key] is dict else 'a list' if KEYS[key] is list else 'true or false' if KEYS[key] is bool else 'a number' if KEYS[key] is int else 'a text'}")
     need = lambda key, pattern, says: t[key] if key in t and re.fullmatch(pattern, t[key]) else fail(key, says)
 
     def fail(key: str, says: str) -> str:
@@ -152,6 +160,16 @@ def read(folder: str | Path, version: str | None = None, authority: str | None =
         if p.routes and r["port"] not in udp:
             raise Wrong(f"{path}: the relay's port must be one that the game itself talks to over UDP, or the player's router lets nothing back in")
         p.relay = r["mark"].encode(), r["port"]
+    p.account, p.friends, p.news = t.get("account", ""), t.get("friends", False), t.get("news", [])
+    if not re.fullmatch(r"[a-z0-9/_.-]{0,64}", p.account):
+        fail("account", "what your server puts before a player's name to make their number: up to 64 of a-z, 0-9 and /_.-")
+    if p.friends and not p.account:
+        raise Wrong(f"{path}: friends = true needs account, because a friend's number is made from their name")
+    if len(p.news) > 16 or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,31}", n) for n in p.news):
+        raise Wrong(f"{path}: news is a list of up to 16 folders, each a name of up to 31 letters, digits, _ and -")
+    for what, wanted in (("friends", p.friends), ("news", p.news)):
+        if wanted and any(what not in map(game.extra, b.get("extras", ())) for b in p.builds):
+            raise Wrong(f"{path}: {what} is set, and facts.toml has a version of the game that never asks for any. If it does, let `build.py look` write that version again")
     return p
 
 
@@ -175,7 +193,7 @@ def certificate(p: Patch) -> str:
             raise Wrong('with sign_in = "seat" the server itself tells its authority: leave it out')
         return ""
     if not p.authority:
-        if game.CHECKS in p.calls:
+        if any(n == game.CHECKS or n.startswith(game.OWN_CHECKS) for n in p.calls):
             raise Wrong("this game checks its server's certificate, so the patch needs its authority: authority = \"ca.pem\" in patch.toml, or --authority")
         return ""
     text = p.authority.read_text(encoding="ascii").strip() + "\n"
@@ -192,7 +210,11 @@ def defines(p: Patch, test: dict[str, object] | None = None, home: tuple[int, in
                "{" + ", ".join(f"0x{x:02x}" for x in bytes.fromhex(b["build_id"])) + "}") for b in p.builds]
     v: dict[str, object] = {"APP": json.dumps(p.app), "BUILDS": rows(builds), "FILES": json.dumps(p.files), "SIGN_IN": SIGN_IN[p.sign_in], "OWN_RULES": int(not p.routes), "HOME": int(bool(home)), "HOME_IP": f"{home[0] if home else 0:#x}u", "HOME_PORT": home[1] if home else 0,
                             "HOME_HOST": json.dumps(str(ipaddress.IPv4Address(home[0])) if home else ""), "HOME_ADDRESS": json.dumps(f"https://{ipaddress.IPv4Address(home[0])}:{home[1]}" if home else ""),
-                            "LOG_IP": f"{log[0]:#x}u", "LOG_PORT": log[1], "RELAY": int(bool(p.relay))}
+                            "LOG_IP": f"{log[0]:#x}u", "LOG_PORT": log[1], "RELAY": int(bool(p.relay)),
+                            "ACCOUNT": json.dumps(p.account), "FRIENDS": int(p.friends), "NEWS_COUNT": len(p.news)}
+    if p.news:
+        v |= {"NEWS": ", ".join(map(json.dumps, p.news)), "NEWS_TEXT": json.dumps(NEWS_TEXT.decode()),
+              "NEWS_DIGEST": ", ".join(f"0x{x:02x}" for x in hashlib.md5(NEWS_TEXT, usedforsecurity=False).digest())}
     if p.own_file:
         v["GAME_FILE"] = json.dumps(p.own_file.as_posix())
     if p.routes:

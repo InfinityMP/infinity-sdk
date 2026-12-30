@@ -13,7 +13,7 @@ PARTS = ("code", "constants", "variables")
 PLACES, STORED, HASHES = (0x10, 0x20, 0x30), (0x60, 0x64, 0x68), (0xA0, 0xC0, 0xE0)
 
 # What the linker's table is made of (the ELF format's own names).
-DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_INIT = 4, 5, 6, 10, 12
+DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_INIT, DT_GNU_HASH = 4, 5, 6, 10, 12, 0x6FFFFEF5
 
 
 class BadModule(ValueError):
@@ -85,6 +85,18 @@ def linking(image: bytes) -> dict[int, int]:
     return tags
 
 
+def unwinding(image: bytes) -> list[int]:
+    """Where the functions of a module in memory start, those without a name too, as its table for unwinding has them."""
+    table = struct.unpack_from("<I", image, 4)[0]
+    at = table + struct.unpack_from("<i", image, table + 0x10)[0]
+    if not 0 < at <= len(image) - 12 or image[at:at + 4] != b"\x01\x1b\x03\x3b":  # the one form that compilers write
+        return []
+    count = struct.unpack_from("<I", image, at + 8)[0]
+    if at + 12 + 8 * count > len(image):
+        return []
+    return [at + start for start, _entry in struct.iter_unpack("<ii", image[at + 12:at + 12 + 8 * count])]
+
+
 def from_elf(elf: bytes) -> bytes:
     """The file that the console loads, from the program that src/module.ld laid out. Not compressed."""
     if elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", elf, 18)[0] != 183:
@@ -107,6 +119,8 @@ def from_elf(elf: bytes) -> bytes:
     struct.pack_into("<I", header, 0x3C, loaded[2][6] - loaded[2][5])  # the memory after the variables, which starts as zeros
     header[0x40:0x60] = hashlib.sha256(b"".join(files)).digest()  # the module's own ID
     made = bytes(header) + b"".join(files)
+    if in_memory(made)[:4] != bytes(4):
+        raise BadModule("it doesn't begin with a zero, and the linker of newer games would crash on it")
     # Where the names and the symbols are, counted from the constants.
     tags, base = linking(in_memory(made)), loaded[1][3]
     symbols = struct.unpack_from("<I", in_memory(made), tags[DT_HASH] + 4)[0]

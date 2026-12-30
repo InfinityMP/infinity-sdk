@@ -6,3 +6,6 @@ game_id = "0100000000000002"
 files = "content:/"
 sign_in = "seat"
 certificate_name = "game.example.net"
+account = "seattest-user/"
+friends = true
+news = ["us-default", "eu-default"]
