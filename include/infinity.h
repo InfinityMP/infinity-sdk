@@ -238,6 +238,42 @@ INFINITY_API int infinity_call_friends(Infinity *inf, const char *key, const Inf
 INFINITY_API int infinity_invites(Infinity *inf, InfinityInvite *out, uint32_t cap);
 INFINITY_API int infinity_invite_dismiss(Infinity *inf, const char *id);
 
+/* ---- The player's Discord -------------------------------------------------------------------------------------- */
+
+enum {                              /* InfinityDiscord.show: what the list of members says after "Playing" */
+    INFINITY_SHOW_NAME = 0,
+    INFINITY_SHOW_STATE = 1,
+    INFINITY_SHOW_DETAILS = 2
+};
+
+typedef struct InfinityDiscord {
+    uint32_t size;
+    uint32_t show;                  /* INFINITY_SHOW_* */
+    const char *name;               /* "Playing <name>": the game's own name, always give it. NULL: the application's */
+    const char *image;              /* NULL, the usual way: the game's cover, which Discord fetches from Infinity's site. Else a
+                                       square one of your own: https, at most 256 bytes */
+    const char *details;            /* the first line: "3rd in Canyon Rush". Each text here may be NULL */
+    const char *state;              /* the second line: "Online race" */
+    const char *image_text;         /* when somebody points at the picture */
+    const char *button[2];          /* at most 32 bytes: "Get the mod". The player does not see their own */
+    const char *button_url[2];      /* where it leads: https, at most 512 bytes */
+    int64_t start;                  /* Unix seconds: Discord counts up from then. 0: no clock */
+    int64_t end;                    /* Unix seconds: it counts down to then */
+    uint32_t party_size, party_max; /* "(18 of 24)" after state. 0: nothing */
+    const char *application;        /* a Discord application of your own, by its number. NULL, the usual way: Infinity's */
+} InfinityDiscord;
+
+/* What the player's own Discord shows of the game, when it runs on this computer; it needs no sign-in and no network. It
+ * goes from this program to Discord, not through Infinity, and there anybody who sees the player reads it. So these are
+ * the game's own words, unlike those of infinity_activity_detail: never put another player's name in them, nor the
+ * code of a room.
+ *
+ * It stays until the next call, or until the game ends. what NULL: nothing to show. Call it as often as you like: Discord
+ * hears of news every 4 seconds at most. Longer texts than 128 bytes are cut. INFINITY_E_ARGUMENT: an address, a time,
+ * a button, application or show is not as above, or a text is no UTF-8. INFINITY_OK says nothing of Discord being there.
+ * The switch for it is the launcher's, for every game: with INFINITY_DISCORD=0 set, this does nothing, as on a console. */
+INFINITY_API int infinity_discord(Infinity *inf, const InfinityDiscord *what);
+
 /* ---- Finding rooms and servers -------------------------------------------------------------------------------- */
 
 enum { INFINITY_LISTING_ROOM = 1, INFINITY_LISTING_SERVER = 2 };

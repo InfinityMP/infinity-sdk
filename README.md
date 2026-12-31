@@ -30,6 +30,8 @@ always did.
   plays your game and does nothing else.
 - **Friends and invitations**, across all games on the network. Friends can read what a player does in the game, and be
   called to help, in the words of the game's own release.
+- **The player's Discord** shows what they do in the game, with its name and picture. That goes straight to the Discord on
+  their computer.
 - **Rooms.** One player hosts and the others join, from the list, by a code or by invitation. Players connect directly
   when their routers allow it, else through a relay. Every packet is encrypted, and every name is proven.
 - **Servers.** Yours appears in the list, and a pass tells it who each player is, even while Infinity is down.

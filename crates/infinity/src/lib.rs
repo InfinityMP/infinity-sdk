@@ -10,9 +10,11 @@
 //!   often somebody may do something.
 //! - [`listing`], [`account`], [`session`], [`http`]: the list, the shared sign-in, and how the services are asked.
 //! - [`app`]: what the network knows the game and its servers by.
+//! - [`discord`]: what the player does, on their Discord.
 
 pub mod account;
 pub mod app;
+pub mod discord;
 pub mod ffi;
 pub mod flood;
 pub mod http;

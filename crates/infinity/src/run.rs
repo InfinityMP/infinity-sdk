@@ -6,10 +6,12 @@
 //! - one asks the Identity service: the sign-in, passes, its keys;
 //! - one asks it about friends and invitations, and the leaderboards' service, so that a slow answer there holds nobody
 //!   up at a room's door;
-//! - and, for a game that asked for them, one makes the keys of servers' own accounts, which takes a moment.
+//! - for a game that asked for them, one makes the keys of servers' own accounts, which takes a moment;
+//! - and for one that shows something there, one talks to Discord ([`Discord`]).
 
 use crate::account::{DIR_VAR, Secret, name_ok};
 use crate::app::AppKey;
+use crate::discord::{Activity, Discord};
 use crate::http::{Http, Method, QUICK, Reply};
 use crate::line::random;
 use crate::own::{self, Mine};
@@ -71,6 +73,8 @@ pub struct Settings {
     pub play: Option<String>,
     /// Servers may also take name-and-PIN accounts of their own: [`Infinity::own_sign_in`].
     pub own_accounts: bool,
+    /// Nothing is shown on Discord, whatever the game says.
+    pub no_discord: bool,
     pub log: Log,
 }
 
@@ -91,6 +95,7 @@ impl Settings {
             leave_invitations: false,
             play: set("INFINITY_PLAY"),
             own_accounts: false,
+            no_discord: set("INFINITY_DISCORD").as_deref() == Some("0"),
             log,
         }
     }
@@ -221,6 +226,7 @@ pub struct Infinity {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
     jobs: Option<Sender<Job>>,
+    discord: Option<Discord>,
 }
 
 /// The key this game's rooms are listed under, kept in `folder` so that a game that starts again is the same to
@@ -308,7 +314,8 @@ impl Infinity {
         }
         let (jobs, todo) = channel();
         let beholder = s.beholder.trim_end_matches('/').to_string();
-        let mut inf = Infinity { shared: shared.clone(), threads: Vec::new(), jobs: Some(jobs.clone()) };
+        let discord = (!s.no_discord && cfg!(any(windows, all(unix, not(target_vendor = "sie"))))).then(|| Discord::new(s.log.clone()));
+        let mut inf = Infinity { shared: shared.clone(), threads: Vec::new(), jobs: Some(jobs.clone()), discord };
         let (a, b, c, d, e) = (shared.clone(), shared.clone(), shared.clone(), shared.clone(), shared);
         let theirs = session.clone();
         let list = RecordsList::new(s.log.clone(), session.http().clone(), &beholder, &a.game);
@@ -471,6 +478,18 @@ impl Infinity {
         // A game may say it each frame: the friends' thread hears only of news.
         if self.shared.lock().social.doing(detail) {
             self.shared.friends.notify_all();
+        }
+        code::OK
+    }
+
+    /// What the player's Discord shows of this game; None: nothing.
+    pub fn discord(&self, what: Option<Activity>) -> i32 {
+        let what = match what.map(|a| a.good(&self.shared.game)) {
+            Some(None) => return code::ARGUMENT,
+            what => what.flatten(),
+        };
+        if let Some(d) = &self.discord {
+            d.show(what);
         }
         code::OK
     }

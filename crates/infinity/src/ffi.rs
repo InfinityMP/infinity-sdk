@@ -20,6 +20,7 @@ macro_rules! same {
 
 pub mod server;
 
+use crate::discord::Activity;
 use crate::listing::Kind;
 use crate::rooms::{Came, Event, Info, Stage};
 use crate::run::{Infinity, Settings, Sign, Told};
@@ -116,6 +117,24 @@ pub struct InfinityNumber {
     size: u32,
     value: u32,
     name: *const c_char,
+}
+
+#[repr(C)]
+pub struct InfinityDiscord {
+    size: u32,
+    show: u32,
+    name: *const c_char,
+    image: *const c_char,
+    details: *const c_char,
+    state: *const c_char,
+    image_text: *const c_char,
+    button: [*const c_char; 2],
+    button_url: [*const c_char; 2],
+    start: i64,
+    end: i64,
+    party_size: u32,
+    party_max: u32,
+    application: *const c_char,
 }
 
 #[repr(C)]
@@ -588,6 +607,45 @@ pub unsafe extern "C" fn infinity_activity_detail(
             return code::ARGUMENT;
         }
         with(inf, code::ARGUMENT, |i| i.activity_detail(detail))
+    }
+}
+
+/// None: it is no struct of ours, or a text in it is no UTF-8.
+unsafe fn shown_on_discord(what: *const InfinityDiscord) -> Option<Activity> {
+    // SAFETY: checked by its size, and its texts by `read`.
+    unsafe {
+        size_of_theirs(what)?;
+        let w = &*what;
+        let text = |p: *const c_char| if p.is_null() { Some(String::new()) } else { read(p).map(String::from) };
+        let button = |n: &usize| !w.button[*n].is_null();
+        Some(Activity {
+            application: text(w.application)?,
+            name: text(w.name)?,
+            image: text(w.image)?,
+            details: text(w.details)?,
+            state: text(w.state)?,
+            image_text: text(w.image_text)?,
+            start: w.start,
+            end: w.end,
+            party: (w.party_size, w.party_max),
+            show: w.show,
+            buttons: (0..2)
+                .filter(button)
+                .map(|n| Some((text(w.button[n])?, text(w.button_url[n])?)))
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn infinity_discord(inf: *const Infinity, what: *const InfinityDiscord) -> c_int {
+    // SAFETY: passed on.
+    unsafe {
+        let shown = if what.is_null() { None } else { shown_on_discord(what) };
+        if shown.is_none() && !what.is_null() {
+            return code::ARGUMENT;
+        }
+        with(inf, code::ARGUMENT, |i| i.discord(shown))
     }
 }
 
@@ -1089,6 +1147,7 @@ mod tests {
             InfinityFriend { size, state, joinable, name, id, avatar_url, game, join }
             InfinityInvite { size, id, from, text }
             InfinityNumber { size, value, name }
+            InfinityDiscord { size, show, name, image, details, state, image_text, button, button_url, start, end, party_size, party_max, application }
             InfinityResult { size, peer, score, also, info, info_size, zero }
             InfinityScore { size, place, score, also, when, me, info_size, name, info }
             InfinityListing { size, kind, players, max_players, official, compatible, id, name, region, version, address, data, data_size }
@@ -1154,6 +1213,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_discord_shows_is_read_as_the_game_gives_it() {
+        // SAFETY: numbers and pointers; the texts stay for the test.
+        unsafe {
+            let mut w: InfinityDiscord = std::mem::zeroed();
+            assert_eq!(shown_on_discord(&w), None, "without its size");
+            w.size = std::mem::size_of::<InfinityDiscord>() as u32;
+            assert_eq!(shown_on_discord(&w), Some(Activity::default()));
+            (w.details, w.party_size, w.party_max, w.show) = (c"3rd".as_ptr(), 18, 24, 2);
+            (w.button[1], w.button_url[1]) = (c"Get it".as_ptr(), c"https://example.net".as_ptr());
+            let a = shown_on_discord(&w).unwrap();
+            assert_eq!((a.details.as_str(), a.party, a.show), ("3rd", (18, 24), 2));
+            assert_eq!(a.buttons, [("Get it".into(), "https://example.net".into())]);
+            w.state = c"\xe9".as_ptr();
+            assert_eq!(shown_on_discord(&w), None, "no UTF-8");
+        }
+    }
+
     /// `infinity_load.h` has every function of `infinity.h`, each at its own place.
     #[test]
     fn the_loader_knows_every_function() {
@@ -1196,6 +1273,7 @@ mod tests {
             assert_eq!(infinity_playing_on(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_friends(none, std::ptr::null_mut(), 5), code::ARGUMENT);
             assert_eq!(infinity_activity_detail(none, std::ptr::null(), std::ptr::null(), 0), code::ARGUMENT);
+            assert_eq!(infinity_discord(none, std::ptr::null()), code::ARGUMENT);
             assert_eq!(infinity_call_friends(none, c"help".as_ptr(), std::ptr::null(), 1), code::ARGUMENT);
             assert_eq!(infinity_report(none, c"b".as_ptr(), std::ptr::null(), std::ptr::null(), 1), code::ARGUMENT);
             assert_eq!(infinity_scores(none, std::ptr::null_mut(), 5, std::ptr::null_mut()), code::ARGUMENT);
