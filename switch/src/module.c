@@ -770,6 +770,21 @@ u32 inf_account_id(u64 *out, const void *user) {
     return in ? 0 : CANCELLED;
 }
 
+// What the console knows of the player's account beyond the games. Without one that is an error, and a game may then stop before it asks
+// its server anything. Nobody's real data is in this: every player gets the same. The system's own functions read it.
+typedef struct { char birthday[16], gender[16], country[4], region[4]; } AccountInfo;  // (the system's own is larger)
+EXPORT u32 inf_account_info(AccountInfo *out, const void *user, void *work, u64 size)
+    NAME("_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm");
+u32 inf_account_info(AccountInfo *out, const void *user, void *work, u64 size) {
+    (void)user, (void)work, (void)size;
+    static const AccountInfo same_for_all = {"1990-01-01", "unknown", "US", ""};
+    const _Bool in = have_login();
+    LOG(put(in ? "account: info asked" : "account: info asked -> refused"));
+    memset(out, 0, sizeof *out);
+    if (in) memcpy(out, &same_for_all, sizeof *out);
+    return in ? 0 : CANCELLED;
+}
+
 // The request object stays as the SDK constructed it, empty. The SDK's destructor accepts that.
 EXPORT u32 inf_token_start(void *request, const void *user)
     NAME("_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE");

@@ -18,6 +18,7 @@ calls = [
     "_ZN2nn7account12AsyncContext7HasDoneEPb",
     "_ZN2nn7account12AsyncContext9GetResultEv",
     "_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE",
+    "_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",
     "_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",
     "_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",
     "_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_10UserHandleE",

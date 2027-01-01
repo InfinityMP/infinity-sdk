@@ -164,8 +164,8 @@ def check(p: config.Patch, data: bytes, folder: str) -> None:
         fail(f"facts.toml doesn't know the game in {folder}, build {number}. `build.py look` adds it")
     if not game.same_facts(known, game.facts(g, known["version"])):
         fail(f"facts.toml says something else of version {known['version']} than the game itself. Let `build.py look` write it again")
-    if game.starts_sockets(game.facts(g, known["version"])) and not game.starts_sockets(known):
-        print("check: facts.toml doesn't say yet how the game starts its sockets. `build.py look` adds that. Without it, a game that wants its token before then ends with an error")
+    if later := game.newer(known, game.facts(g, known["version"])):
+        print("check: facts.toml is from an older kit, so the patch may leave these to the system. `build.py look` adds them:\n  " + "\n  ".join(later))
     if g.title and g.title != p.game_id:
         fail(f"that game is {g.title}, and patch.toml says {p.game_id}")
     ours = link.Module("the patch", nso.in_memory(data))

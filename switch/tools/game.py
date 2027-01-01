@@ -23,7 +23,7 @@ DOORS = {
     "sends or receives packets with an address": r"_ZN2nn6socket\d(SendTo|SendMsg|SendMMsg|RecvFrom|RecvMsg|RecvMMsg)E|nnsocket(SendTo|SendMsg|RecvFrom|RecvMsg)|(sendto|sendmsg|recvfrom|recvmsg)$",
     "checks a server's certificate": r"_ZN2nn3ssl10Connection(6Create|11SetHostName|11DoHandshake)E|nnsslConnection(Create|SetHostName|DoHandshake)",
     "asks for the console's authorities, to check certificates itself": r"_ZN2nn3ssl14BuiltInManager\d",
-    "asks who its player is": r"_ZN2nn7account(11GetNickname|12AsyncContext(14GetSystemEvent|6Cancel|7HasDone|9GetResult)|\d+\w*(NetworkServiceAccount(Available|Id)|IdToken|AuthorizationRequest|"
+    "asks who its player is": r"_ZN2nn7account(11GetNickname|29LoadCachedNintendoAccountInfo|12AsyncContext(14GetSystemEvent|6Cancel|7HasDone|9GetResult)|\d+\w*(NetworkServiceAccount(Available|Id)|IdToken|AuthorizationRequest|"
                               r"ShowLicenseRequirements))",
 }
 # What the module takes over only when patch.toml asks for it. What reads and makes the game's own objects stays the system's.
@@ -114,20 +114,25 @@ def facts(game: Game, version: str) -> dict:
             "extras": sorted(n for n in asked if extra(n))}
 
 
+# What the kit has learnt to take over since the first facts were written. A patch whose facts don't have it is made as before.
+SOCKETS, INFO = r"_ZN2nn6socket(10Initialize|8Finalize)E|nnsocket(Initialize|Finalize)$", r"_ZN2nn7account29LoadCachedNintendoAccountInfo"
+
+
 def starts_sockets(build: dict) -> bool:
-    """Whether these facts say how the game starts its sockets, so that the module can wait for that."""
+    """Whether these facts say how the game starts its sockets, so that the module can have its own until then."""
     return any(re.match(r"_ZN2nn6socket10InitializeE|nnsocketInitialize$", n) for n in build["calls"])
 
 
+def newer(known: dict, now: dict) -> list[str]:
+    """What the game calls, and facts from an older kit don't say."""
+    return [n for later in (SOCKETS, INFO) if not any(re.match(later, c) for c in known["calls"]) for n in now["calls"] if re.match(later, n)]
+
+
 def same_facts(known: dict, now: dict) -> bool:
-    """Facts from before the kit knew of `extras` are still good for a patch without any, and those from before it knew how a game starts
-    its sockets are good for one that does it before it wants a token."""
+    """Facts from an older kit are still good: without `extras` for a patch without any, and without what it took over only later."""
     if "extras" not in known:
         now = {k: v for k, v in now.items() if k != "extras"}
-    if not starts_sockets(known):
-        now = now | {"calls": [n for n in now["calls"] if not re.match(DOORS["starts and ends its sockets"], n)]}
-    return known == now
-
+    return known == now | {"calls": [n for n in now["calls"] if n not in newer(known, now)]}
 
 def write_facts(path: Path, builds: list[dict]) -> None:
     text = ["# Written by `build.py look` from a copy of the game: names of the system's functions, and numbers. Keep it with your patch.\n"]

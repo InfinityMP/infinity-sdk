@@ -909,6 +909,8 @@ static void account(void) {
     char small[20];
     // Nobody is signed in to the app.
     CHECK(!inf_nickname(&name, 0) && same(name.text, "Not signed in") && !inf_available(&yes, 0) && !yes);
+    AccountInfo nobody = {"x", "x", "x", "x"};
+    CHECK(inf_account_info(&nobody, 0, 0, 0) == CANCELLED && !nobody.birthday[0] && !nobody.country[0]);
     CHECK(inf_ensure(0) == CANCELLED && inf_account_id(&id, 0) == CANCELLED && !id && inf_token_start(0, 0) == CANCELLED && !thread_runs);
     copy_name(""), inf_host_by_name(lead_name);
     CHECK(!thread_runs && !slept);  // and nobody is asked, or waited for
@@ -916,6 +918,10 @@ static void account(void) {
     CHECK(inf_ensure(0) == CANCELLED);
     login_file = LOGIN;
     CHECK(!inf_nickname(&name, 0) && same(name.text, "TestPlayer") && files_closed == 2);
+    struct { AccountInfo info; u8 behind; } known = {.behind = 9};
+    known.info.region[0] = 'x';
+    CHECK(!inf_account_info(&known.info, 0, 0, 0) && same(known.info.birthday, "1990-01-01") && same(known.info.gender, "unknown") && same(known.info.country, "US") && !known.info.region[0] && known.behind == 9);
+    _Static_assert(__builtin_offsetof(AccountInfo, gender) == 0x10 && __builtin_offsetof(AccountInfo, country) == 0x20 && sizeof(AccountInfo) == 0x28, "where the system's own functions read it");
     CHECK(!inf_available(&yes, 0) && yes && !inf_ensure(0) && !inf_account_id(&id, 0) && id == (INF_ACCOUNT[0] ? named_number(INF_ACCOUNT, "TestPlayer") : account_number(UID)) && files_closed == 2);
     CHECK(!web_calls);
 
