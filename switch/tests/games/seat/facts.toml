@@ -6,10 +6,12 @@ build_id = "0123456789abcdef0123456789abcdef"
 build_id_at = 0x2f010
 places = { nnMain = 0x480, malloc = 0xb00, free = 0xb20, _Znwm = 0x9140, nninitStartup = 0xa20 }
 calls = [
+    "_ZN2nn6socket10InitializeEPvmmi",
     "_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_",
     "_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj",
     "_ZN2nn6socket7ConnectEiPK8sockaddrj",
     "_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj",
+    "_ZN2nn6socket8FinalizeEv",
     "_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",
     "_ZN2nn7account12AsyncContext14GetSystemEventEPNS_2os11SystemEventE",
     "_ZN2nn7account12AsyncContext6CancelEv",

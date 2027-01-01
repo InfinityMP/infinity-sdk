@@ -136,10 +136,26 @@ int sdk_set_option(int fd, int level, int name, const void *value, u32 size) NAM
 i64 sdk_send(int fd, const void *data, u64 size, int flags) NAME("nnsocketSend");
 i64 sdk_receive(int fd, void *data, u64 size, int flags) NAME("nnsocketRecv");
 int sdk_close(int fd) NAME("nnsocketClose");
+// What starts and ends the game's sockets, under the public names that this module replaces.
+u32 sdk_sockets_start(void *room, u64 size, u64 heap, int most) NAME("_ZN2nn6socket6detail10InitializeEPvmmi");
+u32 sdk_sockets_start_with(const void *config) NAME("_ZN2nn6socket6detail10InitializeERKNS0_6ConfigE");
+u32 sdk_sockets_end(void) NAME("_ZN2nn6socket6detail8FinalizeEv");
+typedef struct { u64 start, size; u32 type, attributes, permission, lent, device, none; } Memory;
+__attribute__((visibility("hidden"))) u32 kernel_memory(Memory *out, u64 *page, const void *at);  // start.s: what the console's kernel says of the memory there
 u32 sdk_thread_create(void *thread, void (*run)(void *), void *with, void *stack, u64 size, int priority)
     NAME("_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi");
 void sdk_thread_start(void *thread) NAME("_ZN2nn2os11StartThreadEPNS0_10ThreadTypeE");
 void sdk_sleep(i64 nanoseconds) NAME("_ZN2nn2os11SleepThreadENS_8TimeSpanE");
+
+// ---- Whether the game has sockets now ----
+
+// The game starts them itself, and the system ends a game that opens one before that or after it ended them, or that starts them twice.
+// Some games want their token first and start them only then. So while the game has none, the thread that signs in starts them
+// for its own requests and ends them again. INF_SOCKETS 0: facts.toml doesn't say how this game does it, so they count as there.
+static _Bool sockets_up = !INF_SOCKETS, sockets_ours;
+static u32 sockets_wanted;  // so many of the game's threads wait to start or end them: a request of ours that is on its way gives up, and is made again
+static _Bool game_has_sockets(void) { return __atomic_load_n(&sockets_up, __ATOMIC_ACQUIRE); }
+static _Bool game_waits(void) { return __atomic_load_n(&sockets_wanted, __ATOMIC_ACQUIRE); }
 
 // ---- Log: UDP lines to your computer, in a build made with --log. Never a key, a pass or a ticket ----
 
@@ -189,9 +205,10 @@ static void put_sender(u8 *from, Endpoint sender) {
     for (int i = 0; i < 4; i++) from[4 + i] = (u8)(sender.ip >> (24 - 8 * i));
 }
 
-// Called only from the game's own network calls, so its sockets are ready.
+// Lines from while there are no sockets wait for the next ones.
 static void log_flush(void) {
     if (!INF_LOG_PORT || !log_size || !log_begin()) return;
+    if (!game_has_sockets() && !sockets_ours) return __atomic_clear(&log_busy, __ATOMIC_RELEASE);  // (neither changes while this lock is held)
     if (log_socket < 0) log_socket = sdk_socket(2, 2, 17);
     if (log_socket >= 0) {
         u8 to[16];
@@ -302,7 +319,7 @@ static i64 now_ms(void) { return sdk_tick() / 19200; }
 // never stops sending, would hold the only thread that signs in for as long as it likes.
 static i64 web_until;
 static void web_begin(void) { web_until = now_ms() + 20000; }
-static _Bool web_late(void) { return now_ms() > web_until; }
+static _Bool web_late(void) { return game_waits() || now_ms() > web_until; }
 
 #ifdef INF_MADE_UP_WEB  // tests/module_test.c has its own servers. The real thing is tested by tests/network_test.py
 static _Bool web_open(const Site *site);
@@ -315,6 +332,55 @@ static u32 web_find(const Site *site);
 #else
 #include "https.h"
 #endif
+
+// Held by the thread that signs in while it may use a socket, and by the game while it starts or ends them.
+static _Bool sockets_used;
+static void sockets_change(_Bool game, _Bool ours) {
+    enter(&log_busy);
+    if (!game && !ours && log_socket >= 0) sdk_close(log_socket), log_socket = -1;
+    __atomic_store_n(&sockets_up, game, __ATOMIC_RELEASE), sockets_ours = ours;
+    leave(&log_busy);
+}
+#if INF_SOCKETS
+// The system lends this memory to its network part, and has it back only a moment after the sockets have ended. Too early, and starting them
+// again would end the game.
+// What the system wants for its plain settings: 4 times what one connection of each kind may keep, and 128 KB for itself.
+static _Alignas(4096) u8 room[4 * (2 * 0x30000 + 0x3000 + 0xB000) + 0x20000];
+static _Bool memory_back(void) {
+    const u64 size = sizeof room;
+    for (u32 i = 0; i < 100; i++) {  // 1 s
+        u64 at = (u64)room, page;
+        for (Memory there; at < (u64)room + size; at = there.start + there.size)
+            if (kernel_memory(&there, &page, (const void *)at) || there.permission != 3 || there.attributes & 1 || there.start + there.size <= at) break;  // 3: to read and write, 1: locked
+        if (at >= (u64)room + size) return 1;
+        sdk_sleep(10 * MILLISECOND);
+    }
+    return 0;
+}
+#endif
+// Before a request. 0: there can't be any now.
+static _Bool sockets_borrow(void) {
+#if INF_SOCKETS
+    if (game_has_sockets() || sockets_ours) return 1;
+    if (!memory_back()) return 0;
+    const u32 result = sdk_sockets_start(room, sizeof room, 0x20000, 3);
+    LOG(put("sockets: our own, 0x"), put_number(result, 16));
+    if (!result) sockets_change(0, 1);
+    return !result;
+#else
+    return 1;
+#endif
+}
+static void sockets_return(void) {
+    if (!sockets_ours) return;
+    web_close();
+    log_flush();
+    sockets_change(0, 0);
+    sdk_sockets_end();
+#if INF_SOCKETS
+    memory_back();  // the game may start its own right after this, and the system should be done with ours by then
+#endif
+}
 
 static void write_request(Text *t, const Site *site, const char *method, const char *path, const char *bearer, const char *body) {
     u32 length = 0;
@@ -500,12 +566,13 @@ static int take_seat(void) {
 
 static _Bool renew(void) {
     if (seat_path[0] && keep_seat() == 200) return 1;
+    if (game_waits()) return 0;
     seat_path[0] = 0;
     int status = find_home() && get_pass() && get_server() ? take_seat() : 0;
     // 409: the seat of the game's last run. The server gives it up 25 s after it last heard from it.
     for (u32 i = 0; status == 409 && i < 6; i++) {
-        sdk_sleep(5000 * MILLISECOND);
-        status = take_seat();
+        for (u32 j = 0; j < 50 && !game_waits(); j++) sdk_sleep(100 * MILLISECOND);
+        status = game_waits() ? 0 : take_seat();
     }
     return seat_path[0];
 }
@@ -546,8 +613,9 @@ static void find_early(void) {
     if (__atomic_exchange_n(&server_wanted, 0, __ATOMIC_ACQ_REL)) server_tries = 7, server_pause = 0;
     if (!server_tries || server.ip || __atomic_load_n(&pass_wanted, __ATOMIC_ACQUIRE) || (server_pause -= 100) > 0) return;
     server_tries--, server_pause = 10000;  // the console may not be online yet: again, a few times, but nobody waits for that
-    if (find_home()) find_server();
+    if (sockets_borrow() && find_home()) find_server();
     log_flush();
+    if (!server.ip && game_waits()) { server_tries++, server_pause = 0; return; }
     __atomic_store_n(&server_asked, 1, __ATOMIC_RELEASE);
 }
 #endif
@@ -563,10 +631,15 @@ static void pass_step(void) {
     _Bool asked = __atomic_exchange_n(&pass_wanted, 0, __ATOMIC_ACQ_REL);
 #if INF_SIGN_IN == BY_SEAT
     // (a sleeping console says nothing, so after it the seat may be gone: then a new one is taken here, or when the game asks)
-    if (!asked && seat_path[0] && (seat_wait -= 100) <= 0) asked = keep_seat() != 200 && !seat_path[0];
+    // Without sockets the game isn't online, and the server gives the seat to somebody else after 25 s.
+    static u32 alone;
+    alone = asked || game_has_sockets() ? 0 : alone + 100;
+    if (alone > 30000) seat_path[0] = 0;
+    if (!asked && seat_path[0] && game_has_sockets() && (seat_wait -= 100) <= 0) asked = keep_seat() != 200 && !seat_path[0];
 #endif
     if (!asked) return;
-    _Bool good = renew();
+    _Bool good = sockets_borrow() && renew();
+    if (!good && game_waits()) return __atomic_store_n(&pass_wanted, 1, __ATOMIC_RELEASE);  // once more, as soon as the game has done that
 #if INF_SIGN_IN != BY_SEAT
     __atomic_store_n(&server_asked, 1, __ATOMIC_RELEASE);  // it has been, just now: a lookup that waits for that goes on
 #endif
@@ -578,10 +651,13 @@ static void pass_step(void) {
 
 static void login_step(void) {
     sdk_sleep(100 * MILLISECOND);
+    enter(&sockets_used);
     pass_step();
 #if INF_FRIENDS
     friends_step();
 #endif
+    sockets_return();
+    leave(&sockets_used);
 }
 
 static void login_thread(void *unused) {
@@ -614,6 +690,43 @@ static _Bool pass_start(void) {
 static _Bool pass_there(void) { return __atomic_load_n(&pass_state, __ATOMIC_ACQUIRE) == PASS_THERE; }
 static _Bool pass_pending(void) { return __atomic_load_n(&pass_state, __ATOMIC_ACQUIRE) == PASS_ASKED; }
 static void pass_wait(void) { for (u32 i = 0; i < 4500 && pass_pending(); i++) sdk_sleep(10 * MILLISECOND); }  // 45 s at most
+
+// ---- The game's sockets ----
+
+// Nobody of ours has any while the game starts or ends its own. What the thread is doing gives up first, within moments.
+static void sockets_take(void) {
+    __atomic_fetch_add(&sockets_wanted, 1, __ATOMIC_ACQ_REL);
+    enter(&sockets_used);
+}
+static u32 sockets_give(u32 result) {
+    __atomic_fetch_sub(&sockets_wanted, 1, __ATOMIC_ACQ_REL);
+    leave(&sockets_used);
+    return result;
+}
+static u32 sockets_started(u32 result) {
+    LOG(put("sockets: the game's own, 0x"), put_number(result, 16));
+    if (!result) sockets_change(1, 0);
+    return sockets_give(result);
+}
+EXPORT u32 inf_sockets_start(void *room, u64 size, u64 heap, int most) NAME("_ZN2nn6socket10InitializeEPvmmi");
+u32 inf_sockets_start(void *room, u64 size, u64 heap, int most) { return sockets_take(), sockets_started(sdk_sockets_start(room, size, heap, most)); }
+EXPORT u32 inf_sockets_start_c(void *room, u64 size, u64 heap, int most) NAME("nnsocketInitialize");
+u32 inf_sockets_start_c(void *room, u64 size, u64 heap, int most) { return sockets_take(), sockets_started(sdk_sockets_start(room, size, heap, most)); }
+EXPORT u32 inf_sockets_start_with(const void *config) NAME("_ZN2nn6socket10InitializeERKNS0_6ConfigE");
+u32 inf_sockets_start_with(const void *config) { return sockets_take(), sockets_started(sdk_sockets_start_with(config)); }
+
+static u32 sockets_end(void) {
+    sockets_take();
+    LOG(put("sockets: the game ends them"));
+    log_flush();
+    web_close();
+    sockets_change(!INF_SOCKETS, 0);
+    return sockets_give(sdk_sockets_end());
+}
+EXPORT u32 inf_sockets_end(void) NAME("_ZN2nn6socket8FinalizeEv");
+u32 inf_sockets_end(void) { return sockets_end(); }
+EXPORT u32 inf_sockets_end_c(void) NAME("nnsocketFinalize");
+u32 inf_sockets_end_c(void) { return sockets_end(); }
 
 // ---- Account ----
 
@@ -1064,8 +1177,8 @@ typedef struct { int id, status; u64 size; const u8 *data; } Certificate;
 // 0: none is known. The game is told that it can't have any now, and asks again for its next connection.
 static u32 own_authority(u8 *out, u32 room) {
 #if INF_SIGN_IN == BY_SEAT
-    // Only the seat server knows it, and the game may ask before it signs in. It waits, as it would for its token.
-    if (active && !authority_size && (pass_pending() || pass_start())) pass_wait();
+    // Only the seat server knows it, and the game may ask before it signs in. It waits, as it would for its token, but not while it starts.
+    if (active && !authority_size && (pass_pending() || pass_start()) && game_has_sockets()) pass_wait();
 #endif
     lock();
     const u32 size = active && authority_size ? last_certificate(authority, out, room) : 0;

@@ -19,6 +19,7 @@ PLACES = ("nnMain", "malloc", "free", "_Znwm", "nninitStartup")  # the same five
 DOORS = {
     "looks up a server's name": r"_ZN2nn6socket(8resolver)?\d+GetHost(Ent)?ByName|_ZN2nn6socket(8resolver)?\d+GetAddrInfo|nnsocketGet(AddrInfo|HostByName)|(getaddrinfo|gethostbyname)$",
     "connects": r"_ZN2nn6socket7Connect|nnsocketConnect|connect$",
+    "starts and ends its sockets": r"_ZN2nn6socket(10Initialize|8Finalize)E|nnsocket(Initialize|Finalize)$",
     "sends or receives packets with an address": r"_ZN2nn6socket\d(SendTo|SendMsg|SendMMsg|RecvFrom|RecvMsg|RecvMMsg)E|nnsocket(SendTo|SendMsg|RecvFrom|RecvMsg)|(sendto|sendmsg|recvfrom|recvmsg)$",
     "checks a server's certificate": r"_ZN2nn3ssl10Connection(6Create|11SetHostName|11DoHandshake)E|nnsslConnection(Create|SetHostName|DoHandshake)",
     "asks for the console's authorities, to check certificates itself": r"_ZN2nn3ssl14BuiltInManager\d",
@@ -113,9 +114,19 @@ def facts(game: Game, version: str) -> dict:
             "extras": sorted(n for n in asked if extra(n))}
 
 
+def starts_sockets(build: dict) -> bool:
+    """Whether these facts say how the game starts its sockets, so that the module can wait for that."""
+    return any(re.match(r"_ZN2nn6socket10InitializeE|nnsocketInitialize$", n) for n in build["calls"])
+
+
 def same_facts(known: dict, now: dict) -> bool:
-    """Facts from before the kit knew of `extras` are still good for a patch without any."""
-    return known == (now if "extras" in known else {k: v for k, v in now.items() if k != "extras"})
+    """Facts from before the kit knew of `extras` are still good for a patch without any, and those from before it knew how a game starts
+    its sockets are good for one that does it before it wants a token."""
+    if "extras" not in known:
+        now = {k: v for k, v in now.items() if k != "extras"}
+    if not starts_sockets(known):
+        now = now | {"calls": [n for n in now["calls"] if not re.match(DOORS["starts and ends its sockets"], n)]}
+    return known == now
 
 
 def write_facts(path: Path, builds: list[dict]) -> None:

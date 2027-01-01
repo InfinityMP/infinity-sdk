@@ -210,7 +210,7 @@ def defines(p: Patch, test: dict[str, object] | None = None, home: tuple[int, in
                "{" + ", ".join(f"0x{x:02x}" for x in bytes.fromhex(b["build_id"])) + "}") for b in p.builds]
     v: dict[str, object] = {"APP": json.dumps(p.app), "BUILDS": rows(builds), "FILES": json.dumps(p.files), "SIGN_IN": SIGN_IN[p.sign_in], "OWN_RULES": int(not p.routes), "HOME": int(bool(home)), "HOME_IP": f"{home[0] if home else 0:#x}u", "HOME_PORT": home[1] if home else 0,
                             "HOME_HOST": json.dumps(str(ipaddress.IPv4Address(home[0])) if home else ""), "HOME_ADDRESS": json.dumps(f"https://{ipaddress.IPv4Address(home[0])}:{home[1]}" if home else ""),
-                            "LOG_IP": f"{log[0]:#x}u", "LOG_PORT": log[1], "RELAY": int(bool(p.relay)),
+                            "LOG_IP": f"{log[0]:#x}u", "LOG_PORT": log[1], "RELAY": int(bool(p.relay)), "SOCKETS": int(all(map(game.starts_sockets, p.builds))),
                             "ACCOUNT": json.dumps(p.account), "FRIENDS": int(p.friends), "NEWS_COUNT": len(p.news)}
     if p.news:
         v |= {"NEWS": ", ".join(map(json.dumps, p.news)), "NEWS_TEXT": json.dumps(NEWS_TEXT.decode()),

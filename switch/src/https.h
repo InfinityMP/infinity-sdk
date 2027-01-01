@@ -48,7 +48,7 @@ static u32 web_find(const Site *site) {
     const u32 asked = dns_question(site->name, (u32)random[0] << 8 | random[1], question, sizeof question);
     const u32 router_ip = sdk_ip_config(own, mask, router, dns, dns2) ? 0 : (u32)router[0] << 24 | (u32)router[1] << 16 | (u32)router[2] << 8 | router[3];
     const int fd = asked ? sdk_socket(2, 2, 17) : -1;
-    for (u32 turn = 0; fd >= 0 && !found && turn < 150; turn++) {  // 3 s
+    for (u32 turn = 0; fd >= 0 && !found && turn < 150 && !game_waits(); turn++) {  // 3 s
         if (turn % 50 == 0) {  // again every second: a packet can get lost
             for (u32 i = 0; i < DNS_PUBLIC; i++) make_address(to, (Endpoint){dns_public[i].ip, dns_public[i].port}), sent += sdk_send_to(fd, question, asked, 0, to, sizeof to) > 0;
             if (router_ip) make_address(to, (Endpoint){router_ip, DNS_PORT}), sent += sdk_send_to(fd, question, asked, 0, to, sizeof to) > 0;
@@ -77,7 +77,7 @@ static int web_connect(Endpoint e) {
     sdk_set_option(p.fd, 6, 1, &yes, sizeof yes);  // TCP_NODELAY
     if (sdk_fcntl(p.fd, 4, 0x800) >= 0) {  // F_SETFL, O_NONBLOCK, as the games themselves do
         if (!sdk_connect(p.fd, to, sizeof to)) return p.fd;
-        for (u32 turn = 0; sdk_get_error() == 115 && turn < 400; turn++) {  // EINPROGRESS; 8 s
+        for (u32 turn = 0; sdk_get_error() == 115 && turn < 400 && !game_waits(); turn++) {  // EINPROGRESS; 8 s
             if (sdk_poll(&p, 1, 0) > 0) {
                 if (!sdk_get_option(p.fd, 0xFFFF, 0x1007, &error, &size) && !error) return p.fd;  // SO_ERROR
                 break;
@@ -96,7 +96,7 @@ static _Bool web_run(u32 wanted) {
     br_ssl_engine_context *e = &web.client.eng;
     for (u32 silent = 0; silent < 500;) {
         if (web_late()) {
-            LOG(put("web: 20 seconds weren't enough"));
+            LOG(put(game_waits() ? "web: given up, the game starts or ends its sockets" : "web: 20 seconds weren't enough"));
             return 0;
         }
         const u32 state = br_ssl_engine_current_state(e);
@@ -129,6 +129,7 @@ static _Bool web_open(const Site *site) {
     u8 random[48];
     i64 now = 0;
     web_close();
+    if (game_waits()) return 0;
     if (!sdk_time_ready()) sdk_time_start();
     if (sdk_time_now(&now) || now < 0) now = 0;  // without a clock every certificate is refused
     if ((web_socket = web_connect((Endpoint){web_find(site), site->port})) < 0) {

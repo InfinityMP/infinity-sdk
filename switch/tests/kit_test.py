@@ -274,6 +274,17 @@ def run(llvm: Path, out: Path) -> bool:
     check.refused("friends that the facts don't know", lambda: tool("make", mine, "--no-tests", "--out", target), "friends", "again")
     (mine / "patch.toml").write_text(good, encoding="utf-8")
     check("will use the patch as planned" in tool("make", mine, "--game", exefs, "--out", target, "--no-tests"), "the older facts are still good")
+    settings = lambda: config.defines(config.read(mine), dict(build.TEST))
+    check("#define INF_SOCKETS 1\n" in settings(), "the facts say how the game starts its sockets")
+    older = re.sub(r'    "(_ZN2nn6socket10Initialize|_ZN2nn6socket8Finalize|nnsocketInitialize|nnsocketFinalize)\w*",\n', "", before)
+    check(older != before, "facts from before the kit knew of that")
+    (mine / "facts.toml").write_text(older, encoding="utf-8")
+    said = tool("make", mine, "--game", exefs, "--out", target, "--no-tests")
+    check("will use the patch as planned" in said and "doesn't say yet how the game starts its sockets" in said and "#define INF_SOCKETS 0\n" in settings(), f"those are good too, and it says what they lack: {said}")
+    with zipfile.ZipFile(zipped) as z:
+        check(not any(re.search("socket.*(Initialize|Finalize)", n) for n in link.Module("the patch", nso.in_memory(z.read("exefs/subsdk4"))).names()[1]), "then it leaves the game's sockets alone")
+    (mine / "facts.toml").write_text(before.replace('"nnsocketInitialize"', '"nnsocketInitializ"', 1), encoding="utf-8")
+    check.refused("facts that are wrong", lambda: tool("make", mine, "--game", exefs, "--out", target, "--no-tests"), "")
     (mine / "facts.toml").write_text(known, encoding="utf-8")
 
     # Mistakes in patch.toml.

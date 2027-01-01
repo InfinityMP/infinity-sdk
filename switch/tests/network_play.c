@@ -72,6 +72,10 @@ int sdk_get_option(int fd, int level, int name, void *value, u32 *size) {
 }
 int sdk_set_option(int fd, int level, int name, const void *value, u32 size) { (void)fd, (void)level, (void)name, (void)value, (void)size; return 0; }
 int sdk_close(int fd) { io.close(fd); return 0; }
+u32 sdk_sockets_start(void *room, u64 size, u64 heap, int most) { (void)room, (void)size, (void)heap, (void)most; return 0; }
+u32 sdk_sockets_start_with(const void *config) { (void)config; return 0; }
+u32 sdk_sockets_end(void) { return 0; }
+u32 kernel_memory(Memory *out, u64 *page, const void *at) { (void)at, *page = 0, *out = (Memory){.size = ~0ull, .permission = 3}; return 0; }
 i64 sdk_tick(void) { return io.ticks(); }
 int sdk_get_error(void) { return last_error; }
 void sdk_set_error(int error) { last_error = error; }
@@ -113,7 +117,7 @@ u32 sdk_file_read(u64 *got, u64 file, i64 from, void *to, u64 size) {
 void sdk_file_close(u64 file) { (void)file; }
 const char game_main[1], game_malloc[1], game_free[1], game_new[1], game_startup[1];
 
-__declspec(dllexport) void start(const Io *with) { io = *with, active = 1; }
+__declspec(dllexport) void start(const Io *with) { io = *with, active = 1, inf_sockets_start(0, 0, 0, 0); }
 
 // The token that the game would get, "" for none.
 __declspec(dllexport) const char *play(const char *login_text) {

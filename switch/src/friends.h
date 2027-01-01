@@ -49,7 +49,8 @@ static _Bool get_friends(void) {
 static void friends_step(void) {
     if (friends_age < 60000) friends_age += 100;
     if (!__atomic_exchange_n(&friends_wanted, 0, __ATOMIC_ACQ_REL)) return;
-    const _Bool good = get_friends();
+    const _Bool good = sockets_borrow() && get_friends();
+    if (!good && game_waits()) return __atomic_store_n(&friends_wanted, 1, __ATOMIC_RELEASE);
     forget_answers();
     friends_age = 0;
     if (good) LOG(put("friends: "), put_number(friend_count, 10));

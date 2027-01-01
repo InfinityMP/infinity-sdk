@@ -173,7 +173,11 @@ static u32 web_find(const Site *site) {
 #endif
 static i64 web_slow;  // the milliseconds that pass before anything comes
 static void web_close(void) { web_site = 0; }
+static _Bool sockets_now;  // the system has some, the game's or ours
+static _Bool game_comes;  // it wants to start or end its sockets just then
 static _Bool web_open(const Site *site) {
+    CHECK(sockets_now);
+    if (game_comes) return game_comes = 0, sockets_wanted++, 0;
     if (web_down || (list_down && site == &directory)) return 0;
     return web_opened++, web_site = site, web_gone = 0, web_asked = web_answered = web_told = 0, 1;
 }
@@ -197,7 +201,32 @@ static void copy_name(const char *name) {
     asked_name[i] = 0;
 }
 int sdk_socket(int domain, int type, int protocol) {
+    CHECK(sockets_now);
     return domain == 2 && type == 2 && protocol == 17 ? 99 : -1;
+}
+// The system ends a game that starts its sockets twice, ends them without any, or opens one while there are none.
+static u32 memory_asked, memory_late;  // so many times it isn't back yet
+static _Bool own_now;
+static u32 sockets_result, game_starts, own_starts, own_mark, socket_ends, log_closed;
+int sdk_close(int fd) { log_closed += fd == 99; return 0; }
+static u32 sockets_begin(_Bool game, _Bool right) {
+    CHECK(!sockets_now && right && (!game || (sockets_used && !memory_late)));
+    if (sockets_result) return sockets_result;
+    return sockets_now = 1, own_now = !game, game_starts += game, own_starts += !game, 0;
+}
+u32 sdk_sockets_start(void *room, u64 size, u64 heap, int most) {
+    return room == &own_mark ? sockets_begin(1, size == 2 && heap == 3 && most == 4) : sockets_begin(0, !((u64)room & 4095) && size == 0x1D8000 && heap == 0x20000 && most == 3);
+}
+u32 kernel_memory(Memory *out, u64 *page, const void *at) {
+    memory_asked++, *page = 0;
+    *out = (Memory){.start = (u64)at & ~0xFFFFFull, .size = 0x100000, .type = 4, .permission = memory_late ? 0 : 3, .attributes = memory_late & 1};
+    return memory_late && memory_late-- == 3;
+}
+u32 sdk_sockets_start_with(const void *config) { return sockets_begin(1, config == &own_mark); }
+u32 sdk_sockets_end(void) {
+    CHECK(sockets_now && sockets_used && log_socket < 0 && !log_busy);
+    if (own_now) memory_late = 2;  // the system gives ours back a moment later
+    return sockets_now = 0, socket_ends++, 7;
 }
 int sdk_connect(int fd, const void *to, u32 size) {
     (void)fd;
@@ -1332,9 +1361,77 @@ static void logs(void) {
     CHECK(log_size == sizeof log_text);  // full, not overrun
 }
 
+#if INF_SOCKETS
+static void sockets_start(void) {
+    CHECK(!inf_sockets_start(&own_mark, 2, 3, 4) && sockets_now && game_has_sockets() && !sockets_used && !sockets_wanted);
+}
+// A game that wants its token before it starts its sockets, and ends them whenever it isn't online.
+static void sockets_test(void) {
+    static const int all = -1;
+    static _Alignas(8) char event[64];
+    u32 size = 1;
+    _Bool yes = 1;
+    log_flush();
+    CHECK(log_socket == 99);
+    log_closed = socket_ends = own_starts = 0;
+    CHECK(inf_sockets_end() == 7 && !sockets_now && log_closed == 1 && !game_has_sockets() && !sockets_used && !sockets_wanted);
+    LOG(put("a line without sockets"));
+    log_flush();
+    CHECK(log_socket < 0 && log_size);
+    // The certificate: nobody waits for it while the game has no sockets, but it is asked for, and there for the next question.
+    seat_path[0] = 0, authority_size = 0, pass_state = PASS_NONE;
+    i64 before = slept;
+    CHECK(inf_authorities_size(&size, &all, 1) == CANCELLED && !size && slept == before && pass_pending() && !own_starts);
+    sdk_sleep(0);
+    CHECK(pass_there() && own_starts == 1 && socket_ends == 2 && !sockets_now && !sockets_ours && log_socket < 0 && !sockets_used && !memory_late);
+    CHECK(!inf_authorities_size(&size, &all, 1) && size == 0x34);
+    // The token, with sockets of our own. Nothing is asked between the questions, so the seat is left to run out.
+    CHECK(!inf_token_start(0, 0) && !inf_request_done(0, &yes) && !yes && !inf_request_event(0, event) && !inf_request_result(0) && own_starts == 2 && !sockets_now);
+    u32 calls = web_calls;
+    for (int i = 0; i < 400; i++) sdk_sleep(0);
+    CHECK(web_calls == calls && own_starts == 2 && !seat_path[0]);
+    // The memory of the last time isn't back yet: a moment later it is. When it never comes back, there is no token.
+    seat_path[0] = 0, memory_late = 4, before = slept;
+    CHECK(!inf_token_start(0, 0) && !inf_request_event(0, event) && !inf_request_result(0) && own_starts == 3 && !memory_late && slept >= before + 40);
+    for (int i = 0; i < 200; i++) sdk_sleep(0);
+    CHECK(seat_path[0]);  // just taken: it has its 30 s, however long the game had no sockets before
+    for (int i = 0; i < 200; i++) sdk_sleep(0);
+    CHECK(!seat_path[0]);
+    memory_late = 1000, calls = web_calls;
+    CHECK(!inf_token_start(0, 0) && !inf_request_event(0, event) && inf_request_result(0) == CANCELLED && own_starts == 3 && web_calls == calls && !sockets_now);
+    memory_late = 0;
+    // The system refuses: no token, and no socket either.
+    sockets_result = 5;
+    CHECK(!inf_token_start(0, 0) && !inf_request_event(0, event) && inf_request_result(0) == CANCELLED && web_calls == calls && !sockets_ours);
+    CHECK(inf_sockets_start(&own_mark, 2, 3, 4) == 5 && !game_has_sockets() && !sockets_used && !sockets_wanted);
+    sockets_result = 0;
+    // The game starts its own in the middle of a request: that gives up, and is made again with the game's.
+    seat_path[0] = 0;
+    CHECK(!inf_token_start(0, 0));
+    game_comes = 1;
+    sdk_sleep(0);
+    CHECK(!game_comes && sockets_wanted && pass_pending() && pass_wanted && !sockets_now && own_starts == 4);
+    sockets_wanted--;  // (sockets_start counts itself)
+    sockets_start();
+    CHECK(!inf_request_event(0, event) && !inf_request_result(0) && own_starts == 4 && seat_path[0]);
+    // The seat is kept again, as long as the game has sockets.
+    calls = web_calls;
+    for (int i = 0; i < 400; i++) sdk_sleep(0);
+    CHECK(web_calls > calls && game_has_sockets());
+    const u32 starts = game_starts;
+    CHECK(inf_sockets_end_c() == 7 && !inf_sockets_start_with(&own_mark) && game_has_sockets() && inf_sockets_end() == 7 && !inf_sockets_start_c(&own_mark, 2, 3, 4) && game_starts == starts + 2);
+}
+#endif
 __declspec(dllexport) const char *run_tests(int *failed) {
     find_lead();
     _init();
+#if INF_SOCKETS
+    log_flush();
+    CHECK(log_socket < 0 && log_size);  // it waits for the game's sockets
+    sockets_start();
+#else
+    sockets_now = 1;
+#endif
     if (INF_HOME) {
         network_up = log_settled = active = 1;
         at_home();
@@ -1346,7 +1443,11 @@ __declspec(dllexport) const char *run_tests(int *failed) {
     log_flush();
     CHECK(log_size && sent_log_size == log_size);
     log_settled = 1, active = 1;
-    login_files(), choices(), lists(), refusals(), answers(), lookups(), account(), chosen_server(), unknown_game(), slow_web(), names(), sockets(), authorities(), game_tests(), others(), relays(), tls(), logs();
+    login_files(), choices(), lists(), refusals(), answers(), lookups(), account(), chosen_server(), unknown_game(), slow_web(), names(), sockets(), authorities(),
+#if INF_SOCKETS
+    sockets_test(),
+#endif
+    game_tests(), others(), relays(), tls(), logs();
 #if INF_FRIENDS
     friends_test();
 #endif
